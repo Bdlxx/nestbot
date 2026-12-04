@@ -99,7 +99,15 @@ def main(instance_dir: Optional[str] = None) -> None:
 
     transport = OfficialTransport(instance_dir, store=store)
     runtime = transport.runtime
-    transport.start()
+    try:
+        transport.start()
+    except Exception as e:
+        # 凭据缺失（MissingCredentials）在官方独占实例里是"配置错误、起不来"，
+        # 打印可读提示后按失败退出；dual 那边捕获同一个异常后回落 NapCat-only。
+        _log(f"官方接入启动失败：{type(e).__name__}: {e}")
+        if store is not None:
+            store.close()
+        raise SystemExit(1)
 
     def _reload(_signum, _frame):
         reloaded = []

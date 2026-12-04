@@ -128,6 +128,10 @@ def scan_plugin_metadata(plugins_dir: str = None, plugin_key: str = None):
     """从插件 .py 文件读取 SDK 规范元数据变量
     扫描插件文件中的 __plugin_name_cn__、__plugin_desc__ 等变量。
     返回 {key: {name_cn, name_en, version, desc, author, config_file}} 或 None
+
+    注意：主流程已改用 `_scan_plugins_dir()`（一并判断 handle()、合并 PLUGIN_META），
+    这里只为外部脚本兼容保留。2026-12-04 修掉一处 f-string 少转义：原来生成的是
+    字面量 `{name_en}_config.json`。
     """
     if not plugins_dir or not os.path.isdir(plugins_dir):
         return {} if plugin_key is None else None
@@ -156,7 +160,7 @@ def scan_plugin_metadata(plugins_dir: str = None, plugin_key: str = None):
         meta['author'] = _v('__plugin_author__') or ''
 
         # 对应 PLUGIN_META 中的 config_file
-        cfile = f"{{name_en}}_config.json"
+        cfile = f"{name_en}_config.json"
         meta['config_file'] = cfile
 
         if plugin_key is not None:
@@ -178,22 +182,38 @@ def get_available_plugins(plugins_dir: str = None) -> list:
     return list(_scan_plugins_dir(plugins_dir).items())
 
 
+_LAST_GOOD = {}   # {toggle_file: 上次成功解析的内容}：半截文件时返回它，避免"全部插件瞬间关闭"
+
+
 def _load(data_dir=None):
     """读取开关数据
     data_dir: 指定数据目录，为 None 时使用默认目录
+
+    2026-12-04：解析失败时返回**上一次成功读到的内容**，而不是空字典。
+    面板保存与 bot 逐条消息读会撞车（`_save` 原来是原地截断写），返回 {} 会让
+    `is_enabled()` 对该条消息全部判 False —— 表现为"所有插件在群里突然全关"。
     """
     toggle_file = os.path.join(data_dir, "plugin_toggle.json") if data_dir else TOGGLE_FILE
-    if os.path.exists(toggle_file):
-        try:
-            with open(toggle_file, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except:
-            pass
-    return {}
+    if not os.path.exists(toggle_file):
+        return {}
+    try:
+        with open(toggle_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("开关文件不是 JSON 对象")
+        _LAST_GOOD[toggle_file] = data
+        return data
+    except Exception as e:
+        cached = _LAST_GOOD.get(toggle_file)
+        if cached is not None:
+            print(f"[插件开关] 解析失败，沿用上次缓存：{type(e).__name__}: {e}")
+            return cached
+        print(f"[插件开关] 解析失败且无缓存，按空处理：{type(e).__name__}: {e}")
+        return {}
 
 
 def _save(data, data_dir=None):
-    """保存开关数据
+    """保存开关数据（原子写：临时文件 + os.replace）
     data_dir: 指定数据目录，为 None 时使用默认目录
     """
     toggle_file = os.path.join(data_dir, "plugin_toggle.json") if data_dir else TOGGLE_FILE
@@ -207,8 +227,11 @@ def _save(data, data_dir=None):
             pass
     if note:
         data["_note"] = note
-    with open(toggle_file, "w", encoding="utf-8") as f:
+    tmp = toggle_file + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, toggle_file)
+    _LAST_GOOD[toggle_file] = data
 
 
 def is_enabled(group_id: str, plugin: str) -> bool:

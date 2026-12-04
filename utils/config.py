@@ -7,6 +7,13 @@ CONFIG_FILE = os.path.join(os.path.dirname(__file__), "..", "config.json")
 CLI_BOT_NAME = None
 CLI_BOT_QQ = None
 
+# 配置缓存（2026-12-04）：原来每调一次 get_config 就 open + json.load，
+# 一条消息里主程序加插件会读十几次（群状态、权限、开关都要读）。
+# 用 (mtime_ns, size) 做 key：面板保存时是 tmp+replace，mtime 必变；
+# 磁盘上的文件被直接改/删除时也能正确失效。
+_CACHE = {"key": None, "data": {}}
+
+
 def set_cli_params(bot_name=None, bot_qq=None):
     """由 main.py 在启动时调用，将命令行参数写入模块全局变量"""
     global CLI_BOT_NAME, CLI_BOT_QQ
@@ -15,17 +22,31 @@ def set_cli_params(bot_name=None, bot_qq=None):
     if bot_qq is not None:
         CLI_BOT_QQ = bot_qq
 
+
 def load_config():
-    """加载配置文件，返回字典；如果文件不存在或解析失败，返回空字典"""
+    """加载配置文件，返回字典；如果文件不存在或解析失败，返回空字典（带 mtime+size 缓存）。"""
+    try:
+        st = os.stat(CONFIG_FILE)
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        _CACHE["key"], _CACHE["data"] = None, {}
+        return {}
+    if _CACHE["key"] == key:
+        return _CACHE["data"]
     if not os.path.exists(CONFIG_FILE):
         print("警告：配置文件 config.json 不存在，将使用默认值（空字典）。")
+        _CACHE["key"], _CACHE["data"] = key, {}
         return {}
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("配置不是 JSON 对象")
     except Exception as e:
         print(f"读取配置文件失败: {e}")
-        return {}
+        data = {}
+    _CACHE["key"], _CACHE["data"] = key, data
+    return data
 
 def get_config(key, default=None):
     """获取指定配置项的值，若不存在则返回 default"""

@@ -72,10 +72,7 @@ class DualHost:
     # ---- 生命周期 ----
     def start(self) -> bool:
         self.napcat.start()
-        try:
-            self.official.start()
-        except Exception as e:
-            self.log(f"[双接入] 官方接入启动失败，回落到 NapCat-only：{type(e).__name__}: {e}")
+        if not self._start_official():
             for obj in (self.official, self.napcat):
                 try:
                     obj.stop()
@@ -96,6 +93,9 @@ class DualHost:
                 lambda data: self.official.runtime.upload_markdown_image(data))
             utils.api.set_send_router(self.router)
             utils.api.set_delete_handler(self.delete_message)
+            # dual 的 http_get 分流（2026-12-04）：官方 transport 不再抢全局后端，
+            # 这里装一个按参数形态分流的后端，否则 NapCat 侧查询能力全丢。
+            utils.api.set_http_backend(self._http_route)
         except Exception as e:
             self.log(f"[双接入] 安装投递器失败（utils/api.py 未同步？）：{type(e).__name__}: {e}")
             for obj in (self.official, self.napcat):
@@ -112,8 +112,13 @@ class DualHost:
         self._running = False
         self._stop.set()
         try:
+            self.dispatcher.close()      # 停后台身份配对线程
+        except Exception:
+            pass
+        try:
             utils.api.set_send_router(None)
             utils.api.set_delete_handler(None)
+            utils.api.set_http_backend(None)
         except Exception:
             pass
         try:
@@ -124,6 +129,21 @@ class DualHost:
             self.napcat.stop()
         except Exception:
             pass
+
+    def _start_official(self) -> bool:
+        """启动官方接入；失败（含 `SystemExit`）只当"启动失败"，不拖垮整个进程。
+
+        2026-12-04：官方 runtime 在凭据为空白字符串时原来 `raise SystemExit`，
+        它是 BaseException，原来那层 `except Exception` 接不住 → dual 进程（含
+        NapCat 侧）直接退出，而注释承诺的是回落。现在异常改成
+        `MissingCredentials`，这里再把 `SystemExit` 一起兜住，双保险。
+        """
+        try:
+            self.official.start()
+            return True
+        except (Exception, SystemExit) as e:
+            self.log(f"[双接入] 官方接入启动失败，回落到 NapCat-only：{type(e).__name__}: {e}")
+            return False
 
     def _refresh_health(self) -> None:
         try:
@@ -229,6 +249,36 @@ class DualHost:
             return "official"
         except Exception:
             return ""
+
+    def _http_route(self, action: str, params: dict):
+        """dual 的 `http_get` 分流：数字 ID（QQ / 群号）走 NapCat，openid 走官方。
+
+        背景：官方与 NapCat 同进程时 `utils.api.http_get` 只能有一个后端。
+        全给官方 → NapCat 侧能力消失（点赞恒失败、群成员列表空、群名退化成群号）；
+        全给 NapCat → 查不到 openid 会话（官方独有群）的信息。
+        所以按参数形态分流，另一边返回 None 时再回退一次。
+        """
+        params = dict(params or {})
+        numeric = any(str(v).isdigit() and len(str(v)) >= 5 for v in params.values())
+        order = ("napcat", "official") if numeric else ("official", "napcat")
+        fallback = None
+        for name in order:
+            try:
+                if name == "napcat":
+                    res = utils.api.http_get_napcat(action, dict(params))
+                else:
+                    shim = getattr(self.official.runtime, "shim", None)
+                    res = shim.http_api(action, dict(params)) if shim is not None else None
+            except Exception as e:
+                self.log(f"[双接入] http_get 分流 {name} 异常: {type(e).__name__}: {e}")
+                res = None
+            if res is None:
+                continue
+            if isinstance(res, dict) and res.get("status") == "ok":
+                return res
+            if fallback is None:
+                fallback = res
+        return fallback
 
     def _upload_official(self, event: dict, path: str) -> str:
         """把本地封面图传到官方素材库，供 markdown 卡片内嵌（qqbot-media://）。"""

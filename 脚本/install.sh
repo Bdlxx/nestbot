@@ -1,16 +1,16 @@
 #!/bin/bash
 # ===============================================================
 # NapCat WordLib Bot — 一键安装部署 & 运行管理脚本
-# 仓库: https://github.com/Bdlxx/NapCat-WordLibBot
+# 仓库: https://github.com/Bdlxx/nestbot
 # 用法: bash install.sh  或安装后执行  napbot
 # ===============================================================
 
 # ───────────────────────── 配置区 ─────────────────────────
-SCRIPT_NAME="NapCat-WordLibBot"
+SCRIPT_NAME="NestBot"
 SCRIPT_VERSION="1.1.0"
 NAPCAT_IMAGE="docker.xuanyuan.me/mlikiowa/napcat-docker:latest"
-GIT_REPO="https://github.com/Bdlxx/NapCat-WordLibBot.git"
-PLUGIN_REPO="https://github.com/Bdlxx/NapCat-WordLibBot-Plugins.git"
+GIT_REPO="https://github.com/Bdlxx/nestbot.git"
+PLUGIN_REPO="https://github.com/Bdlxx/nestbot-Plugins.git"
 
 # 用户目录下新建目录存储脚本（napbot 命令的稳定指向）
 NAPBOT_HOME="$HOME/napbot"
@@ -334,7 +334,7 @@ deploy_napcat_for_instance() {
 }
 
 # 从插件仓库拉取/更新插件到项目 plugins/ 目录
-# 插件已独立到 NapCat-WordLibBot-Plugins 仓库，词库插件（wordlib.py）保留在主仓库
+# 插件已独立到 nestbot-Plugins 仓库，词库插件（wordlib.py）保留在主仓库
 # 模式：ask（询问+勾选，默认）/ select（直接勾选）/ all（全部安装）
 install_plugins() {
     local project_dir="${1:-$INST_PROJECT_DIR}"
@@ -969,6 +969,22 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
+        # 面板鉴权配置：2026-12-04 起 secret_key 缺失/过短时面板会拒绝启动，
+        # 全新部署必须先把配置备好，否则 restart 之后面板直接退出。
+        mkdir -p /etc/mybot-panel
+        if [ ! -f /etc/mybot-panel/config.json ]; then
+            python3 - <<'PYEOF'
+import json, os, secrets
+p = "/etc/mybot-panel/config.json"
+os.makedirs(os.path.dirname(p), exist_ok=True)
+with open(p, "w", encoding="utf-8") as f:
+    json.dump({"secret_key": secrets.token_urlsafe(48), "passwords": {}},
+              f, indent=2, ensure_ascii=False)
+os.chmod(p, 0o600)
+print("已生成面板配置（secret_key 随机、暂无口令）：", p)
+PYEOF
+            warn "还没有登录口令：运行 bash 脚本/set_password.sh <bot名称> <密码>"
+        fi
         systemctl daemon-reload
         systemctl enable mybot-api.service 2>/dev/null
         systemctl restart mybot-api.service 2>/dev/null
@@ -1016,7 +1032,7 @@ show_usage() {
         fi
     else
         warn "未找到本地 USAGE.md，可在线查看："
-        warn "  https://github.com/Bdlxx/NapCat-WordLibBot/blob/master/USAGE.md"
+        warn "  https://github.com/Bdlxx/nestbot/blob/master/USAGE.md"
         read -p "按回车继续..."
     fi
 }
@@ -1027,7 +1043,7 @@ clear
 
 tui_infobox "NapCat WordLib Bot v$SCRIPT_VERSION" \
     "🤖 NapCat WordLib Bot — 一键安装部署脚本\n\
-仓库: https://github.com/Bdlxx/NapCat-WordLibBot\n\n\
+仓库: https://github.com/Bdlxx/nestbot\n\n\
 功能：\n\
   1. 部署新实例 — 为每个QQ号独立部署\n\
   2. 实例管理 — 管理已部署的实例\n\n\

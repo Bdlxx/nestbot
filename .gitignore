@@ -91,3 +91,6 @@ web/panel/covers/
 /probe_*/
 /tmp*/
 /probe_file.txt
+
+# 发布产物（脚本/release_install.sh 生成）
+dist/

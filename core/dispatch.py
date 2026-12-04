@@ -13,6 +13,8 @@ P2 尚未接入线上：承载进程/数据归属待拍板；本模块先由测�
 
 from __future__ import annotations
 
+import queue
+import threading
 import time
 from typing import Callable, Iterable, Optional
 
@@ -26,6 +28,7 @@ class Dispatcher:
                  store=None, self_ids: Iterable[str] = (),
                  official_groups: Iterable[str] = (), now=time.time,
                  on_identity: Optional[Callable[[str, str, str], None]] = None,
+                 official_full_ttl: int = 1800,
                  log: Callable[[str], None] = print) -> None:
         self.handlers = list(handlers)
         self.lease = PrimaryLease(order, ttl=lease_ttl, now=now)
@@ -39,12 +42,20 @@ class Dispatcher:
         self.on_identity = on_identity
         self._cid_uids: dict[str, dict[str, str]] = {}
         self._ident_seen: set[tuple[str, str]] = set()
+        # 消息库回查的后台线程（见 _match_identity_local）：收线程上只做内存匹配
+        self._ident_q: "queue.Queue[tuple]" = queue.Queue(maxsize=200)
+        self._ident_worker: Optional[threading.Thread] = None
+        self._ident_worker_lock = threading.Lock()
         # 未绑定时官方 uid=openid、NapCat uid=QQ，dedupe_key 不同、cid 不会合并；
         # 用「同会话 + 同文本 + 时间接近」在本地消息流里配对，不询问其他账号。
         self._local_index: dict[tuple, list[tuple]] = {}
         # 官方群消息权限：收到过全量消息（GROUP_MESSAGE_CREATE）才算 authorized；
         # 只收到 @ 消息（GROUP_AT_MESSAGE_CREATE）的群，官方不能当主源。
-        self._official_full: set[str] = set()
+        # 2026-12-04：`_official_full` 原来是只增不减的集合 —— 群主收回「获取全部群消息」
+        # 权限后，官方仍被当成主源，NapCat 侧事件是 shadow，该群大部分消息被丢弃。
+        # 改成带 TTL 的时间戳表：超过 official_full_ttl（默认 30 分钟）没再收到全量消息就失效。
+        self._official_full: dict[str, float] = {}
+        self.official_full_ttl = float(official_full_ttl)
         self._official_at_only: set[str] = set()
         self._seen = {"napcat": set(), "official": set()}
         self.now = now
@@ -125,7 +136,14 @@ class Dispatcher:
     # ---- 主源判定（灰度策略）----
     def _match_identity_local(self, ce: dict, event: dict, transport: str,
                               sid: Optional[str]) -> None:
-        """在实例自己的消息流里配对 openid ↔ QQ（文本相同、同会话、5 秒内）。"""
+        """在实例自己的消息流里配对 openid ↔ QQ。
+
+        2026-12-04：原来是"先 `store.flush(0.2)` 再开 sqlite 连接查库"，而这段跑在
+        **收线程**上、对每条聊天消息都执行一遍 —— dual 实例里等于每条消息一次线程创建
+        + 最多 200ms 等待 + 一次查询。现在拆成两层：
+        - 内存索引（同会话 + 同文本 + 5 秒）：同步，绝大多数情况直接命中；
+        - 消息库回查（10 秒窗口，覆盖重启/乱序等边角）：丢给后台线程，不占收线程。
+        """
         if self.on_identity is None:
             return
         text = str(ce.get("text_norm") or "")
@@ -134,29 +152,24 @@ class Dispatcher:
         sender = event.get("sender") or {}
         name = str(sender.get("card") or sender.get("nickname") or "")
         now = float(ce.get("ts") or self.now())
-        # 先查本地消息库：按「发送时间 + 内容」匹配另一条通道的事件（官方先到/NapCat 后到都能配）
-        try:
-            if self.store is not None and hasattr(self.store, "find_peer_uid"):
-                self.store.flush(timeout=0.2)
-                peer = self.store.find_peer_uid(str(transport), str(sid or ""),
-                                                text, int(now), window=10)
-                if peer.startswith("openid:") or peer.startswith("qq:"):
-                    if str(transport) == "official":
-                        off, nc = ce.get("uid"), peer
-                    else:
-                        off, nc = peer, ce.get("uid")
-                    if str(off).startswith("openid:") and str(nc).startswith("qq:"):
-                        pair = (str(off), str(nc))
-                        if pair not in self._ident_seen:
-                            self._ident_seen.add(pair)
-                            self.on_identity(pair[0], pair[1], str(sid or ""))
-                            return
-        except Exception as e:
-            self.log(f"[分发] 消息库身份配对失败: {type(e).__name__}: {e}")
-        key = (str(sid or ""), text)
+        sid_s = str(sid or "")
+        uid = str(ce.get("uid") or "")
+
+        if not self._match_in_memory(now, sid_s, text, transport, uid):
+            self._queue_identity_lookup(transport, sid_s, text, now, uid)
+
+        key = (sid_s, text)
         rows = self._local_index.setdefault(key, [])
         rows[:] = [r for r in rows if now - r[0] <= 30]
-        for ts, tr, uid, nm in rows:
+        rows.append((now, str(transport), uid, name))
+        if len(self._local_index) > 2000:
+            self._local_index = dict(list(self._local_index.items())[-1000:])
+
+    def _match_in_memory(self, now: float, sid: str, text: str, transport: str,
+                         uid: str) -> bool:
+        """内存索引匹配：同会话 + 同文本 + 5 秒内 + 两个 uid 形态互补。"""
+        rows = self._local_index.get((sid, text)) or []
+        for ts, tr, prev_uid, _nm in rows:
             if tr == transport:
                 continue
             if abs(now - ts) > 5:
@@ -164,20 +177,78 @@ class Dispatcher:
             # 不要求昵称一致：官方是 QQ 昵称、NapCat 可能是群名片，常对不上；
             # 用「同会话 + 同文本 + 5 秒内」已经足够严格。
             if tr == "official":
-                off, nc = uid, ce.get("uid")
+                off, nc = prev_uid, uid
             else:
-                off, nc = ce.get("uid"), uid
+                off, nc = uid, prev_uid
             if not (str(off).startswith("openid:") and str(nc).startswith("qq:")):
                 continue
             pair = (str(off), str(nc))
             if pair in self._ident_seen:
                 continue
             self._ident_seen.add(pair)
-            self.on_identity(pair[0], pair[1], str(sid or ""))
-            break
-        rows.append((now, str(transport), str(ce.get("uid") or ""), name))
-        if len(self._local_index) > 2000:
-            self._local_index = dict(list(self._local_index.items())[-1000:])
+            self.on_identity(pair[0], pair[1], sid)
+            return True
+        return False
+
+    def _queue_identity_lookup(self, transport: str, sid: str, text: str,
+                               now: float, uid: str) -> None:
+        if self.store is None or not hasattr(self.store, "find_peer_uid"):
+            return
+        try:
+            self._ident_q.put_nowait((str(transport), str(sid), text, float(now), str(uid)))
+        except queue.Full:
+            return          # 配对是"锦上添花"，队列满了就丢，绝不阻塞消息
+        self._ensure_identity_worker()
+
+    def _ensure_identity_worker(self) -> None:
+        if self._ident_worker is not None:
+            return
+        with self._ident_worker_lock:
+            if self._ident_worker is not None:
+                return
+            t = threading.Thread(target=self._identity_worker, name="ident-lookup", daemon=True)
+            self._ident_worker = t
+            t.start()
+
+    def _identity_worker(self) -> None:
+        while True:
+            item = self._ident_q.get()
+            if item is None:
+                return
+            try:
+                self._lookup_from_store(*item)
+            except Exception as e:
+                self.log(f"[分发] 消息库身份配对失败: {type(e).__name__}: {e}")
+
+    def _lookup_from_store(self, transport: str, sid: str, text: str,
+                           now: float, uid: str) -> None:
+        """后台线程里做的事：等写库落盘 → 按「时间 + 文本」找回另一条通道的事件。"""
+        if self.on_identity is None or self.store is None:
+            return
+        self.store.flush(timeout=0.2)
+        peer = self.store.find_peer_uid(transport, sid, text, int(now), window=10)
+        if not (str(peer).startswith("openid:") or str(peer).startswith("qq:")):
+            return
+        if transport == "official":
+            off, nc = uid, peer
+        else:
+            off, nc = peer, uid
+        if not (str(off).startswith("openid:") and str(nc).startswith("qq:")):
+            return
+        pair = (str(off), str(nc))
+        if pair in self._ident_seen:
+            return
+        self._ident_seen.add(pair)
+        self.on_identity(pair[0], pair[1], sid)
+
+    def close(self) -> None:
+        """停掉后台身份配对线程（组装器退出时调用；daemon 线程不调也会随进程结束）。"""
+        if self._ident_worker is None:
+            return
+        try:
+            self._ident_q.put_nowait(None)
+        except Exception:
+            pass
 
     def _note_official_capability(self, transport: str, sid, event: dict) -> None:
         if transport != "official" or not sid:
@@ -186,11 +257,26 @@ class Dispatcher:
         if not meta:
             return
         if bool(meta.get("full_message")):
-            self._official_full.add(str(sid))
+            self._official_full[str(sid)] = float(self.now())
             self._official_at_only.discard(str(sid))
+            if len(self._official_full) > 500:
+                self._prune_official_full()
         elif str(meta.get("event") or "") == "GROUP_AT_MESSAGE_CREATE":
             # 官方只收到 @ 消息：该群未授权全量，NapCat 才是主源
             self._official_at_only.add(str(sid))
+
+    def _prune_official_full(self) -> None:
+        now = float(self.now())
+        ttl = self.official_full_ttl
+        for sid in [s for s, ts in self._official_full.items() if now - ts > ttl]:
+            self._official_full.pop(sid, None)
+
+    def _full_is_fresh(self, sid) -> bool:
+        """这个群最近的「全量消息」授权是否还在有效期内。"""
+        ts = self._official_full.get(str(sid))
+        if ts is None:
+            return False
+        return (float(self.now()) - float(ts)) <= self.official_full_ttl
 
     def _primary_for(self, transport: str, sid) -> str:
         """按灰度策略选主源。
@@ -204,7 +290,7 @@ class Dispatcher:
         nap_ok = self.lease.healthy("napcat")
         sids = {sid, str(sid or "").split(":", 1)[-1]}
         # 官方在本群只收到 @ 消息（未授权全量）→ 官方永远不当主源
-        if str(sid) in self._official_at_only and str(sid) not in self._official_full:
+        if str(sid) in self._official_at_only and not self._full_is_fresh(sid):
             return "napcat" if nap_ok else "official"
         if sids & self.official_groups and off_ok:
             return "official"

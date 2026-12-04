@@ -15,7 +15,7 @@ __plugin_name_cn__ = "词库插件"
 __plugin_name_en__ = "wordlib"
 __plugin_version__ = "1.0.0"
 __plugin_desc__ = "关键词匹配回复、签到好感度、自定义昵称、排行榜、赞我、转码"
-__plugin_author__ = "NapCat-WordLibBot"
+__plugin_author__ = "NestBot"
 
 # ============================================================================
 # 可配置项声明（面板据此**自动生成表单**，见 web/config_schema.py）
@@ -398,6 +398,7 @@ __config_schema__ = {
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 from utils.api import send_message
 from utils.config import get_config, get_master_qq, get_bot_qq, get_bot_name
+from utils.timeutil import now as _tz_now
 from utils.plugin_toggle import is_enabled as _pt_enabled, set_enabled as _pt_set
 from utils.command_registry import CommandRegistry
 from utils.textcmd import command_text
@@ -415,18 +416,31 @@ BOT_QQ = get_bot_qq()
 # ========== 配置加载（从 data/wordlib_messages.json）==========
 _CFG_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "wordlib_config.json")
 _CFG = {}
+_CFG_OK = False   # 上次读取是否成功；失败时禁止写盘，避免把坏文件覆盖成"只剩 command_labels"的空壳
 
 def _load_cfg():
-    """从配置文件加载配置到内存"""
-    global _CFG
+    """从配置文件加载配置到内存；返回是否成功。
+
+    2026-12-04：原来所有异常都 `pass` 且 `_CFG` 停在 {}，而导入期紧接着会 `_save()`
+    一次 —— 只要启动那一刻文件是半截的，commands/messages/settings/admins 就被
+    整份覆盖丢失，且没有任何日志。现在失败会置 `_CFG_OK=False` 并拒绝写盘。
+    """
+    global _CFG, _CFG_OK
     try:
         if os.path.exists(_CFG_FILE):
             with open(_CFG_FILE, 'r', encoding='utf-8') as fh:
-                _CFG = json.load(fh)
+                data = json.load(fh)
+            if not isinstance(data, dict):
+                raise ValueError("配置不是 JSON 对象")
+            _CFG = data
         else:
             _CFG = {}
-    except Exception:
-        pass  # 解析失败保留旧配置
+        _CFG_OK = True
+        return True
+    except Exception as e:
+        _CFG_OK = False
+        print(f"[词库] 读取配置失败，保留旧配置且本次不写盘：{type(e).__name__}: {e}")
+        return False
 
 
 def _l():
@@ -461,8 +475,17 @@ def _ensure_fresh():
 
 
 def reload_config():
-    """Web 端保存配置后由主程序（SIGUSR1）通知调用，立即重新加载配置"""
+    """Web 端保存配置后由主程序（SIGUSR1）通知调用，立即重新加载配置。
+
+    2026-12-04：原来只 `_load_cfg()` —— 但触发词/阈值是 import 期算出来的模块常量，
+    面板改「跟我学」「签到」这类触发词后实际仍是旧值（必须重启），而面板回的是
+    "配置已保存并生效"。现在连注册表一起重建，保存即生效。
+    """
     _load_cfg()
+    try:
+        _refresh_commands()
+    except Exception as e:
+        print(f"[词库] 触发词热更新失败（配置已重载）：{type(e).__name__}: {e}")
 
 _load_cfg()
 
@@ -475,8 +498,24 @@ def setting(k, d=None):
     return v if v is not None else d
 
 def _save():
-    with open(_CFG_FILE, "w", encoding="utf-8") as f:
-        json.dump(_CFG, f, ensure_ascii=False, indent=2)
+    """原子写配置（临时文件 + os.replace），并在上次读取失败时拒绝写盘。
+
+    2026-12-04：原来直接 open(...,'w') 原地截断，面板/多实例共享 data 时会被读到半截；
+    且导入期无条件写一次，加载失败就会用空 `_CFG` 覆盖整份配置。
+    """
+    if not _CFG_OK:
+        print("[词库] 跳过写盘：上次读取配置失败，先修好 wordlib_config.json")
+        return False
+    try:
+        os.makedirs(os.path.dirname(_CFG_FILE), exist_ok=True)
+        tmp = _CFG_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_CFG, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, _CFG_FILE)
+        return True
+    except Exception as e:
+        print(f"[词库] 写配置失败：{type(e).__name__}: {e}")
+        return False
 
 BOT_NAME = get_bot_name()
 
@@ -546,6 +585,31 @@ PRAISE_COMMANDS = [v for v in [cmd("praise1")] if v]
 PRAISE_COUNT = setting("praise_count", 10)
 # =========================================
 
+
+def _refresh_command_constants():
+    """按最新 `_CFG` 重算触发词/阈值常量（2026-12-04，配合 reload_config）。
+
+    这些值原来是 import 期算好就固定了：面板改触发词后 `_load_cfg()` 只换了 `_CFG`，
+    `handle()` 用的却仍是旧常量 —— 表现为"保存了、也提示生效了，但没变"。
+    """
+    global ADD_WORD_COMMAND, DELETE_WORD_COMMAND, QUERY_WORD_COMMAND, ENCODE_COMMAND
+    global SIGN_COMMANDS, FAVOR_ADD_RANGE, FAVOR_MINUS_RANGE, NICKNAME_COMMAND
+    global NICKNAME_NEED_FAVOR, RANK_COMMAND, RANK_TOP_N
+    global PRAISE_COMMANDS, PRAISE_COUNT
+    ADD_WORD_COMMAND = cmd("add", f"{BOT_NAME}跟我学")
+    DELETE_WORD_COMMAND = cmd("delete", f"{BOT_NAME}忘掉")
+    QUERY_WORD_COMMAND = cmd("query", f"{BOT_NAME}回忆一下")
+    ENCODE_COMMAND = cmd("encode", "转码")
+    SIGN_COMMANDS = [v for v in [cmd("sign1"), cmd("sign2")] if v]
+    FAVOR_ADD_RANGE = (0, setting("favor_add_max", 3))
+    FAVOR_MINUS_RANGE = (0, setting("favor_minus_max", 2))
+    NICKNAME_COMMAND = cmd("nickname", f"{BOT_NAME}以后叫我")
+    NICKNAME_NEED_FAVOR = setting("nickname_need_favor", 10)
+    RANK_COMMAND = cmd("rank", "签到排行")
+    RANK_TOP_N = setting("rank_top_n", 10)
+    PRAISE_COMMANDS = [v for v in [cmd("praise1")] if v]
+    PRAISE_COUNT = setting("praise_count", 10)
+
 # 用户两步式添加状态
 user_word_add_state = {}
 
@@ -575,7 +639,8 @@ def get_message(key, **kwargs):
 
 # ========== 时间工具函数（北京时间）==========
 def beijing_now():
-    return datetime.now(ZoneInfo("Asia/Shanghai"))
+    # 2026-12-04：统一走 utils.timeutil（北京时间 + 无 tzdata 时的固定偏移回退）
+    return _tz_now()
 
 def get_today_key():
     return beijing_now().date().isoformat()
@@ -1160,21 +1225,38 @@ def _cmd_query(event, raw, kw):
 
 
 # 注册指令：名称 / 触发词 / 描述 / 处理函数 / 权限 / 匹配方式
-registry.register("开启词库", [cmd("enable", "开启词库")], "开启词库（群内=本群，私聊=全局）", _cmd_enable, master_only=True, kind="suffix")
-registry.register("关闭词库", [cmd("disable", "关闭词库")], "关闭词库（群内=本群，私聊=全局）", _cmd_disable, master_only=True, kind="suffix")
-registry.register("添加词条", [ADD_WORD_COMMAND], "添加词条：{cmd} 关键词 答 回复".format(cmd=ADD_WORD_COMMAND), _cmd_add, kind="prefix")
-registry.register("添加模糊词条", [cmd("add_fuzzy", "添加模糊词条")], "添加模糊匹配词条", _cmd_add_fuzzy, kind="prefix")
-registry.register("删除词条", [DELETE_WORD_COMMAND], "删除词条（支持序号）", _cmd_delete, kind="prefix")
-registry.register("查询词条", [QUERY_WORD_COMMAND], "查询词条列表或详情", _cmd_query, kind="prefix")
-registry.register("消息转码", [ENCODE_COMMAND], "转码消息为可复制格式", _cmd_encode)
-registry.register("每日签到", SIGN_COMMANDS, "每日签到获得好感度", _cmd_sign)
-registry.register("赞我", PRAISE_COMMANDS, "让机器人点赞你", _cmd_praise)
-registry.register("设置昵称", [NICKNAME_COMMAND], "设置自定义昵称（需好感度）", _cmd_nickname, kind="prefix")
-registry.register("签到排行", [RANK_COMMAND], "查看签到排行榜", _cmd_rank)
+def _register_commands():
+    """按**当前**常量重建指令表（import 期与 reload_config 都走这里）。"""
+    registry.clear()
+    registry.register("开启词库", [cmd("enable", "开启词库")], "开启词库（群内=本群，私聊=全局）", _cmd_enable, master_only=True, kind="suffix")
+    registry.register("关闭词库", [cmd("disable", "关闭词库")], "关闭词库（群内=本群，私聊=全局）", _cmd_disable, master_only=True, kind="suffix")
+    registry.register("添加词条", [ADD_WORD_COMMAND], "添加词条：{cmd} 关键词 答 回复".format(cmd=ADD_WORD_COMMAND), _cmd_add, kind="prefix")
+    registry.register("添加模糊词条", [cmd("add_fuzzy", "添加模糊词条")], "添加模糊匹配词条", _cmd_add_fuzzy, kind="prefix")
+    registry.register("删除词条", [DELETE_WORD_COMMAND], "删除词条（支持序号）", _cmd_delete, kind="prefix")
+    registry.register("查询词条", [QUERY_WORD_COMMAND], "查询词条列表或详情", _cmd_query, kind="prefix")
+    registry.register("消息转码", [ENCODE_COMMAND], "转码消息为可复制格式", _cmd_encode)
+    registry.register("每日签到", SIGN_COMMANDS, "每日签到获得好感度", _cmd_sign)
+    registry.register("赞我", PRAISE_COMMANDS, "让机器人点赞你", _cmd_praise)
+    registry.register("设置昵称", [NICKNAME_COMMAND], "设置自定义昵称（需好感度）", _cmd_nickname, kind="prefix")
+    registry.register("签到排行", [RANK_COMMAND], "查看签到排行榜", _cmd_rank)
 
-# 同步指令中文名到配置（Web 面板展示可读指令名）
-_CFG.setdefault("command_labels", {}).update(registry.labels())
-_save()
+
+def _sync_command_labels(save=False):
+    """同步指令中文名到配置（Web 面板展示可读指令名）。"""
+    _CFG.setdefault("command_labels", {}).update(registry.labels())
+    if save:
+        _save()
+
+
+def _refresh_commands():
+    """面板保存后热更新：重算常量 → 重建注册表 → 同步指令中文名（2026-12-04）。"""
+    _refresh_command_constants()
+    _register_commands()
+    _sync_command_labels(save=True)
+
+
+_register_commands()
+_sync_command_labels(save=True)
 
 
 def handle_message(event: dict, data: dict) -> bool:

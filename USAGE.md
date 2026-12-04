@@ -1,9 +1,9 @@
 # 📖 使用教程 (Usage)
 
-本文档是 [NapCat-WordLibBot](https://github.com/Bdlxx/NapCat-WordLibBot) 安装脚本的完整使用教程。
+本文档是 [NestBot](https://github.com/Bdlxx/nestbot) 安装脚本的完整使用教程。
 从零开始，一步步教你部署一个机器人实例。
 
-> 在线查看：[GitHub](https://github.com/Bdlxx/NapCat-WordLibBot/blob/master/USAGE.md)
+> 在线查看：[GitHub](https://github.com/Bdlxx/nestbot/blob/master/USAGE.md)
 
 ---
 
@@ -42,7 +42,7 @@
 ### 2.1 一键运行
 
 ```bash
-bash <(curl -s https://raw.githubusercontent.com/Bdlxx/NapCat-WordLibBot/master/install.sh)
+bash <(curl -s https://raw.githubusercontent.com/Bdlxx/nestbot/master/install.sh)
 ```
 
 ### 2.2 脚本保存到用户目录
@@ -255,4 +255,4 @@ ls -la /usr/local/bin/napbot
 
 ---
 
-*遇到其他问题可到 [GitHub Issues](https://github.com/Bdlxx/NapCat-WordLibBot/issues) 反馈。*
+*遇到其他问题可到 [GitHub Issues](https://github.com/Bdlxx/nestbot/issues) 反馈。*

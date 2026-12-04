@@ -6,7 +6,6 @@ import signal
 import socket
 import subprocess
 import time
-import hashlib
 from functools import wraps
 from flask import Flask, jsonify, request, send_from_directory, session
 
@@ -22,6 +21,7 @@ if STATIC_DIR not in sys.path:
     sys.path.insert(0, STATIC_DIR)
 import config_schema as _cs      # 插件配置 schema（与 Windows 端 AsterCore 同一份实现）
 import ui_pages as _ui           # 面板页面片段（页面内容由后端生成，前端只挂载）
+import passwords as _pw          # 面板口令哈希（PBKDF2；旧明文/MD5 登录时自动升级）
 import utils.panel_token as _panel_token   # QQ 私聊「面板登录」签发的一次性免密令牌
 
 # ====== 鉴权配置 ======
@@ -42,18 +42,48 @@ auth_config = load_auth_config()
 PASSWORDS = auth_config.get('passwords', {})
 
 app = Flask(__name__, static_folder=STATIC_DIR)
-app.secret_key = auth_config.get('secret_key', os.urandom(24).hex())
+_SECRET_KEY = str(auth_config.get('secret_key') or '')
+_SECRET_KEY_MISSING = not _SECRET_KEY
+# 缺 secret_key 时不能静默用一个"每次重启都变"的随机值：那样会话会随机失效，
+# 面板还以为自己在正常工作。这里仍给进程内随机值（模块必须可被测试/工具导入），
+# 但真正的启动入口 `main()` 会调 `_require_secret_key()` 直接拒绝。
+app.secret_key = _SECRET_KEY or os.urandom(24).hex()
+
+
+def _require_secret_key() -> bool:
+    """生产启动前的硬校验：secret_key 缺失/过短就拒绝启动并给出生成命令。"""
+    if _SECRET_KEY_MISSING:
+        print("[!] 面板拒绝启动：/etc/mybot-panel/config.json 里缺少 secret_key")
+        print('  生成：python3 -c "import secrets;print(secrets.token_urlsafe(48))"')
+        return False
+    if len(_SECRET_KEY) < 32:
+        print(f"[!] 面板拒绝启动：secret_key 太短（{len(_SECRET_KEY)} 字符，至少 32）")
+        return False
+    return True
 
 @app.after_request
 def add_cache_headers(resp):
     """缓存策略：
     - 静态页面框架（HTML/CSS/JS）：允许浏览器缓存（刷新秒开，改版后强刷生效）
     - API 数据接口：禁止缓存（内容每次实时获取）
+
+    顺带做一次信封归一（2026-12-04）：后端历史上 `{success:...}` 与 `{ok:...}` 混用，
+    前端 `panel.js` 判 `rd.ok`，于是「保存并重启」永远报失败。
+    这里给带 `success` 的 JSON 补一个同值的 `ok`，两边都认。
     """
     if request.path.startswith('/api/'):
         resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate'
         resp.headers['Pragma'] = 'no-cache'
         resp.headers['Expires'] = '0'
+        try:
+            data = resp.get_json(silent=True)
+            if (isinstance(data, dict) and 'success' in data
+                    and 'ok' not in data and resp.status_code < 500):
+                data['ok'] = bool(data['success'])
+                resp.set_data(json.dumps(data, ensure_ascii=False))
+                resp.mimetype = 'application/json'
+        except Exception:
+            pass
     else:
         # 静态框架：浏览器缓存（5 分钟，刷新秒开；改版后 Ctrl+F5 强刷生效）
         resp.headers['Cache-Control'] = 'public, max-age=300'
@@ -94,21 +124,44 @@ def _record_login_attempt(ip, success):
         LOGIN_ATTEMPTS[ip].append(time.time())
 
 # ====== CSRF 防护 ======
+def _allowed_origins() -> set:
+    """CSRF 允许的来源：默认"同源"，额外域名写 auth 配置的 allowed_origins。
+
+    2026-12-04：原来是 `'bdlxx.com' in origin` —— 子串匹配，`https://bdlxx.com.evil.tld`
+    也能过；而且域名写死在代码里，换域名要改代码。
+    """
+    host = (request.host or '').strip().lower()
+    out = {f"https://{host}", f"http://{host}"}
+    try:
+        for x in (auth_config.get('allowed_origins') or []):
+            x = str(x).strip().rstrip('/').lower()
+            if x:
+                out.add(x)
+    except Exception:
+        pass
+    return out
+
+
+def _same_origin_ok() -> bool:
+    """Origin / Referer 的 `scheme://host[:port]` 必须精确等于允许来源之一。"""
+    allowed = _allowed_origins()
+    for header in ('Origin', 'Referer'):
+        raw = (request.headers.get(header) or '').strip()
+        if not raw:
+            continue
+        base = '/'.join(raw.split('#', 1)[0].split('/')[:3]).rstrip('/').lower()
+        if base in allowed:
+            return True
+    return False
+
+
 def _check_csrf():
     """检查请求来源，防止跨站请求伪造"""
     # AJAX 请求必须带 X-Requested-With 头
     if request.headers.get('X-Requested-With') != 'XMLHttpRequest':
         # 对 POST/PUT/DELETE 请求强制检查
         if request.method in ('POST', 'PUT', 'DELETE'):
-            # 允许同源请求（从页面发起的表单提交）
-            origin = request.headers.get('Origin', '')
-            referer = request.headers.get('Referer', '')
-            allowed = False
-            if origin and 'bdlxx.com' in origin:
-                allowed = True
-            if referer and 'bdlxx.com' in referer:
-                allowed = True
-            if not allowed:
+            if not _same_origin_ok():
                 return False
     return True
 
@@ -417,28 +470,53 @@ def _systemd_unit_for(b):
 
 def _unit_exists(unit):
     try:
-        r = subprocess.run(f"systemctl list-unit-files {unit} --no-legend",
-                           shell=True, capture_output=True, text=True, timeout=5)
+        r = subprocess.run(["systemctl", "list-unit-files", str(unit), "--no-legend"],
+                           capture_output=True, text=True, timeout=5)
         return bool((r.stdout or '').strip())
     except Exception:
         return False
+
+
+def _parse_ps_line(line: str, qq: str):
+    """从 `ps -eo pid,etimes,args` 的一行里认出 bot 主进程，返回 (pid, etimes) 或 None。
+
+    2026-12-04：原来用 `ps ... | grep -w '{qq}' | ...` 走 shell，qq 来自实例注册文件，
+    属于命令注入面。现在 ps 输出在 Python 里过滤，不经过 shell。
+    """
+    parts = str(line or '').split(None, 2)
+    if len(parts) < 3:
+        return None
+    pid, etimes, args = parts[0], parts[1], parts[2]
+    if 'main.py' not in args or '--bot-name' not in args:
+        return None
+    if 'SCREEN' in args:
+        return None
+    # 只认 --bot-qq 后面那个独立的 qq（避免 123 命中 1234）
+    tokens = args.split()
+    for i, tok in enumerate(tokens):
+        if tok == '--bot-qq' and i + 1 < len(tokens):
+            return (pid, etimes) if tokens[i + 1] == str(qq) else None
+        if tok.startswith('--bot-qq='):
+            return (pid, etimes) if tok.split('=', 1)[1] == str(qq) else None
+    return None
 
 
 def _bot_proc(b):
     """探测 bot 主进程（python3 main.py --bot-name ... --bot-qq ...）的真实状态。
     返回 (running, pid, uptime)。基于进程表而非 screen 会话：
     screen 窗口挂着不代表 bot 进程存活（进程退出/崩溃时 screen 仍在）。"""
-    qq = b.get('qq')
+    qq = str(b.get('qq') or '')
     try:
-        r = subprocess.run(
-            f"ps -eo pid,etimes,args | grep 'main.py --bot-name' | grep -w '{qq}' | grep -v grep | grep -v SCREEN | head -1",
-            shell=True, capture_output=True, text=True, timeout=5)
-        parts = r.stdout.strip().split()
-        if parts:
-            pid = parts[0]
+        r = subprocess.run(["ps", "-eo", "pid,etimes,args"],
+                           capture_output=True, text=True, timeout=5)
+        for line in (r.stdout or '').splitlines():
+            hit = _parse_ps_line(line, qq)
+            if not hit:
+                continue
+            pid, etimes = hit
             try:
-                return True, pid, int(parts[1])
-            except (ValueError, IndexError):
+                return True, pid, int(etimes)
+            except (ValueError, TypeError):
                 return True, pid, 0
     except Exception:
         pass
@@ -589,11 +667,19 @@ def _is_retired(b):
 
 @app.route('/api/bots')
 def api_bots():
-    """返回全部实例列表（供门户/面板切换）"""
+    """返回全部实例列表（供门户/面板切换）。
+
+    2026-12-04：这个接口原来没有 `@login_required`，返回体里带 `dir`（绝对路径）、
+    `screen`（进程名），匿名就能拿到"服务器目录结构 + 每个账号的 QQ + 进程名"。
+    现在未登录只回展示必需字段；路径类字段只有登录后（且在该会话的实例白名单内）才给。
+    """
+    authed = bool(session.get('authenticated')) and not _session_expired()
+    safe_keys = ('num', 'name', 'qq', 'platform', 'mode', 'mode_label',
+                 'running', 'retired', 'current')
     items = []
     for n, b in BOTS.items():
         running, pid, uptime = _bot_proc(b)
-        items.append({
+        item = {
             'num': n,
             'name': b['name'],
             'qq': b['qq'],
@@ -605,7 +691,10 @@ def api_bots():
             'running': running,
             'retired': _is_retired(b),
             'current': (CURRENT_BOT == n),
-        })
+        }
+        if not authed:
+            item = {k: item[k] for k in safe_keys}
+        items.append(item)
     items = [i for i in items if _session_allows_bot(i['num'])]
     return jsonify({'bots': items})
 
@@ -909,17 +998,62 @@ def build_fields_from_cfg(cfg, prefix='cmd'):
     return fields
 
 # ====== 鉴权接口 ======
+def _save_auth_config(data) -> bool:
+    """原子写面板鉴权配置（0600）。登录时把旧格式口令升级成 PBKDF2 用。"""
+    try:
+        os.makedirs(os.path.dirname(CONFIG_PATH) or ".", exist_ok=True)
+        tmp = CONFIG_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        try:
+            os.chmod(tmp, 0o600)
+        except Exception:
+            pass
+        os.replace(tmp, CONFIG_PATH)
+        return True
+    except Exception as e:
+        print(f"[面板] 写鉴权配置失败（口令升级未落盘）：{type(e).__name__}: {e}")
+        return False
+
+
+def _upgrade_password(pwd: str, matched_key: str) -> None:
+    """把命中的旧格式条目原地换成 PBKDF2（只在登录成功后调用）。"""
+    global PASSWORDS
+    try:
+        name = PASSWORDS.get(matched_key)
+        cfg = load_auth_config()
+        pw = dict(cfg.get("passwords") or {})
+        if matched_key not in pw:
+            return
+        pw.pop(matched_key, None)
+        pw[_pw.hash_password(pwd)] = name
+        cfg["passwords"] = pw
+        if _save_auth_config(cfg):
+            PASSWORDS = pw
+            print("[面板] 口令已从旧格式（明文/MD5）升级为 PBKDF2，重启面板后依然有效")
+    except Exception as e:
+        print(f"[面板] 口令升级失败（下次登录会再试）：{type(e).__name__}: {e}")
+
+
 def _verify_password(pwd):
-    """验证密码，支持明文和MD5两种配置格式
-    返回 (成功, bot_name) 或 (False, None)
+    """验证密码；命中旧格式（明文 / MD5）时当场升级为 PBKDF2。
+
+    2026-12-04：原来只支持"明文 或 MD5"两种配置格式，配置文件泄露 ≈ 全量口令泄露。
+    现在新格式（`pbkdf2_sha256$...`）优先；旧条目仍能被认出来，但只用于**一次**升级：
+    升级成功后写回 `/etc/mybot-panel/config.json`（原子写 + 0600）。
+    返回 (成功, bot_name)。
     """
-    pwd_md5 = hashlib.md5(pwd.encode()).hexdigest()
-    # 先试明文匹配
-    if pwd in PASSWORDS:
-        return True, PASSWORDS[pwd]
-    # 再试MD5匹配
-    if pwd_md5 in PASSWORDS:
-        return True, PASSWORDS[pwd_md5]
+    pwd = str(pwd or "")
+    if not pwd:
+        return False, None
+    for key, name in list(PASSWORDS.items()):
+        if _pw.is_current(key):
+            if _pw.verify_password(pwd, key):
+                return True, name
+            continue
+        if _pw.legacy_match(pwd, key):
+            _upgrade_password(pwd, key)
+            return True, name
     return False, None
 
 def _bot_path(bot_name):
@@ -1058,6 +1192,14 @@ def bot_settings(num):
         return jsonify({'ok': True, 'data': instance_settings(b)})
 
     data = request.get_json(silent=True) or {}
+    # 防面板内提权（2026-12-04）：QQ 免密登录拿到的 admin 会话不能改主人列表 / AppSecret，
+    # 否则管理员可以把自己写成主人、把真主人踢掉。
+    # 老会话（本次升级前建立）没有 role 字段 —— 那时只有密码登录，等价于 master，
+    # 与 check_auth 的默认值保持一致，避免升级后把主人自己锁在外面。
+    if (session.get('role') or 'master') != 'master':
+        if 'master' in data or 'official_secret' in data:
+            return jsonify({'ok': False,
+                            'error': '只有主人（密码登录）可以修改主人列表 / AppSecret'}), 403
     master = qq_list(data.get('master'))
     admins = qq_list(data.get('admins'))
     official = _is_official(b)
@@ -1301,7 +1443,9 @@ def bot_napcat_log(n):
         except (TypeError, ValueError):
             n_lines = 30
         n_lines = min(max(n_lines, 20), 1000)
-        r = subprocess.run(f"docker logs {container} --tail {n_lines} 2>&1", shell=True, capture_output=True, text=True, timeout=8)
+        r = subprocess.run(["docker", "logs", str(container), "--tail", str(int(n_lines))],
+                           capture_output=True, text=True, timeout=8,
+                           stderr=subprocess.STDOUT)
         return jsonify({'log': r.stdout or '容器日志为空'})
     except Exception as e:
         return jsonify({'log': '获取失败: ' + str(e)})
@@ -1335,7 +1479,9 @@ def napcat_qr(n):
                         'error': '官方机器人没有登录二维码：在 q.qq.com 后台配置沙箱/正式环境并用 QQ 添加机器人到群。'})
     container = _container_for(n)
     try:
-        r = subprocess.run("docker exec " + container + " cat /app/napcat/cache/qrcode.png 2>/dev/null", shell=True, capture_output=True, timeout=10)
+        r = subprocess.run(["docker", "exec", str(container), "cat",
+                            "/app/napcat/cache/qrcode.png"],
+                           capture_output=True, timeout=10)
         if r.returncode != 0 or not r.stdout:
             return jsonify({'qr': None, 'error': '暂无二维码，NapCat可能未启动或未生成二维码'})
         import base64
@@ -1362,7 +1508,7 @@ def napcat_restart(n):
                                    '并检查 q.qq.com 的 AppID/AppSecret 与机器人状态。'})
     container = _container_for(n)
     try:
-        r = subprocess.run("docker restart " + container, shell=True,
+        r = subprocess.run(["docker", "restart", str(container)],
                            capture_output=True, text=True, timeout=120)
         if r.returncode != 0:
             msg = (r.stderr or r.stdout or '').strip() or 'docker restart 失败'
@@ -1396,10 +1542,8 @@ def bot_action(n, action):
     unit = _systemd_unit_for(b)
     if _unit_exists(unit):
         try:
-            cmd = {'stop': 'systemctl stop ' + unit,
-                   'start': 'systemctl start ' + unit,
-                   'restart': 'systemctl restart ' + unit}[action]
-            r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=30)
+            r = subprocess.run(["systemctl", action, str(unit)],
+                               capture_output=True, text=True, timeout=30)
             if r.returncode != 0:
                 msg = (r.stderr or r.stdout or '').strip() or 'systemctl 执行失败'
                 return jsonify({'success': False, 'message': f"{b['name']} {action} 失败: {msg}"})
@@ -1428,8 +1572,10 @@ def bot_action(n, action):
             for name in (sn, wsn):
                 _quit_screen_exact(name)
         if action in ('start', 'restart'):
-            cmd = f"cd {b['dir']} && screen -dmS {sn} python3 main.py --bot-name '{b['name']}' --bot-qq {b['qq']}"
-            r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=10)
+            # argv 列表 + cwd，不拼 shell（实例名/QQ 都来自注册文件，拼字符串就是注入面）
+            r = subprocess.run(["screen", "-dmS", str(sn), "python3", "main.py",
+                                "--bot-name", str(b['name']), "--bot-qq", str(b['qq'])],
+                               cwd=b['dir'], capture_output=True, text=True, timeout=10)
             time.sleep(1.5)
             # 校验启动是否真正生效（screen 静默失败时返回码可能为 0，需检查进程）
             running, pid, _ = _bot_proc(b)
@@ -1445,8 +1591,8 @@ def bot_action(n, action):
 def _quit_screen_exact(name):
     """精确关闭指定名字的 screen 会话（按 PID.name 精确匹配，避免前缀误杀 bot2）"""
     try:
-        r = subprocess.run("screen -ls", shell=True, capture_output=True, text=True, timeout=5)
-        for line in r.stdout.splitlines():
+        r = subprocess.run(["screen", "-ls"], capture_output=True, text=True, timeout=5)
+        for line in (r.stdout or '').splitlines():
             # 行格式: "12345.name\t(Detached)"
             parts = line.strip().split('\t')
             if not parts:
@@ -1456,7 +1602,7 @@ def _quit_screen_exact(name):
                 continue
             _, sname = session.split('.', 1)
             if sname == name:
-                subprocess.run(f"screen -S {session} -X quit", shell=True, timeout=10)
+                subprocess.run(["screen", "-S", session, "-X", "quit"], timeout=10)
                 print(f"[API] 已关闭 screen 会话 {session}")
     except Exception as e:
         print(f"[API] 关闭 screen {name} 失败: {e}")
@@ -1575,10 +1721,13 @@ def get_plugins(num):
 def _notify_bot_reload(qq):
     """Web 保存配置后，通知运行中的 bot 进程（SIGUSR1）立即重载配置"""
     try:
-        r = subprocess.run(
-            f"ps -eo pid,args | grep 'python3 main.py --bot-name' | grep -w '{qq}' | grep -v grep | grep -v SCREEN | awk '{{print $1}}'",
-            shell=True, capture_output=True, text=True, timeout=5)
-        pids = [p for p in r.stdout.strip().split('\n') if p]
+        r = subprocess.run(["ps", "-eo", "pid,etimes,args"],
+                           capture_output=True, text=True, timeout=5)
+        pids = []
+        for line in (r.stdout or '').splitlines():
+            hit = _parse_ps_line(line, str(qq))
+            if hit and hit[0] not in pids:
+                pids.append(hit[0])
         for pid in pids:
             os.kill(int(pid), signal.SIGUSR1)
         if pids:
@@ -1927,6 +2076,65 @@ def ui_status(num):
     }})
 
 
+_MISSING = object()
+
+
+def _path_get(d, path, default=None):
+    cur = d
+    for part in str(path or "").split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return default
+        cur = cur[part]
+    return cur
+
+
+def _path_set(d, path, value):
+    parts = [p for p in str(path or "").split(".") if p]
+    if not parts:
+        return
+    cur = d
+    for part in parts[:-1]:
+        nxt = cur.get(part)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            cur[part] = nxt
+        cur = nxt
+    cur[parts[-1]] = value
+
+
+def _path_delete(d, path):
+    parts = [p for p in str(path or "").split(".") if p]
+    if not parts:
+        return
+    cur = d
+    for part in parts[:-1]:
+        cur = cur.get(part) if isinstance(cur, dict) else None
+        if not isinstance(cur, dict):
+            return
+    if isinstance(cur, dict):
+        cur.pop(parts[-1], None)
+
+
+def _restore_readonly(merged, original, fields):
+    """把声明为 `readonly` 的字段按磁盘原值写回（2026-12-04，审查 S2-10）。
+
+    JSON 原文页签走的是 `_legacy_merge`：它按提交内容整份合并，`config_schema` 里
+    `if field.get("readonly"): continue` 那行被整段跳过 —— "只读"只剩表单上的摆设。
+    这里按字段的 `path` 把磁盘值还原；磁盘上本来没有的就删掉，不让它凭空出现。
+    """
+    for f in fields or []:
+        if not f.get("readonly"):
+            continue
+        path = f.get("path") or f.get("name")
+        if not path:
+            continue
+        old = _path_get(original, path, _MISSING)
+        if old is _MISSING:
+            _path_delete(merged, path)
+        else:
+            _path_set(merged, path, old)
+
+
 @app.route('/api/bot/<num>/config', methods=['POST'])
 @login_required
 def save_config(num):
@@ -1951,7 +2159,8 @@ def save_config(num):
         return jsonify({'ok': True, 'msg': '该插件无需配置'})
 
     config_path = os.path.join(dd, cf)
-    merged = read_json(config_path)
+    original = read_json(config_path)
+    merged = dict(original or {})
 
     payload = _plugin_cfg_payload(b, meta, plugin)
     if payload['declared'] and not raw:
@@ -1964,6 +2173,8 @@ def save_config(num):
     else:
         # 未声明（或 JSON 原文页签）：沿用历史语义原样合并
         merged = _legacy_merge(merged, cfg)
+        if raw and payload['declared']:
+            _restore_readonly(merged, original, payload['fields'])
 
     merged = _normalize_model_rows(merged)   # 模型库：补主键/协议、显示名去重
     write_json(config_path, merged)
@@ -1971,6 +2182,44 @@ def save_config(num):
     _notify_bot_reload(str(b['qq']))
     return jsonify({'ok': True, 'validated': bool(payload['declared']) and not raw,
                     'msg': '配置已保存并生效'})
+
+
+def _url_is_safe_outbound(url: str):
+    """SSRF 防护：只允许 http(s) 且域名解析出的**所有** IP 都是公网地址。
+
+    返回 (ok, 原因)。面板对 `/model-test` 这类"替用户请求任意 URL"的接口必须先过这里，
+    否则它就是一个带鉴权的内网读原语。
+    """
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    try:
+        u = urlparse(str(url or "").strip())
+    except Exception:
+        return False, "地址无法解析"
+    if u.scheme not in ("http", "https"):
+        return False, "只允许 http/https"
+    host = u.hostname or ""
+    if not host:
+        return False, "缺少主机名"
+    port = u.port or (443 if u.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except Exception:
+        return False, f"域名解析失败：{host}"
+    if not infos:
+        return False, f"域名解析为空：{host}"
+    for info in infos:
+        ip = str(info[4][0])
+        try:
+            addr = ipaddress.ip_address(ip)
+        except Exception:
+            return False, f"IP 无法解析：{ip}"
+        if (addr.is_private or addr.is_loopback or addr.is_link_local
+                or addr.is_reserved or addr.is_multicast or addr.is_unspecified):
+            return False, f"目标是内网/回环地址：{ip}"
+    return True, ""
 
 
 @app.route('/api/bot/<num>/model-test', methods=['POST'])
@@ -2009,6 +2258,12 @@ def model_test(num):
     endpoint = url if re.search(r'/chat/completions/?$', url) else url.rstrip('/')
     if not re.search(r'/chat/completions/?$', endpoint):
         endpoint += '/chat/completions' if re.search(r'/v\d+$', endpoint) else '/v1/chat/completions'
+    # SSRF 防护（2026-12-04）：这行按钮会让面板进程带着用户填的 API Key 去请求任意 URL，
+    # 并且把响应前 200 字回显 —— 等于一个"读内网"的原语（127.0.0.1:8080 面板自身、
+    # :3000 NapCat、docker 网段、云元数据）。只放行解析到公网地址的 http(s)。
+    safe, why = _url_is_safe_outbound(endpoint)
+    if not safe:
+        return jsonify({'ok': False, 'data': {'error': f'地址不安全：{why}'}})
     import time as _t
     try:
         import requests as _req
@@ -2116,9 +2371,10 @@ def get_status(num):
 
 @app.route('/api/bot/<num>/screen-log')
 @login_required
-def bot_screen_log(n):
-    if n not in BOTS: return jsonify({'error': '无效编号'}), 404
-    b = BOTS[n]
+def bot_screen_log(num):
+    # 2026-12-04：路由参数是 <num>、函数参数原来写成 n，Flask 调用必 TypeError（恒 500，无调用方）。
+    if num not in BOTS: return jsonify({'error': '无效编号'}), 404
+    b = BOTS[num]
     log_file = os.path.join(b['dir'], 'runtime.log')
     if os.path.exists(log_file):
         try:
@@ -2129,7 +2385,7 @@ def bot_screen_log(n):
             return jsonify({'log': f'读取日志失败: {e}'})
     # fallback: try screen hardcopy
     try:
-        tmpfile = f'/tmp/bot_{n}_screen_log.txt'
+        tmpfile = f'/tmp/bot_{num}_screen_log.txt'
         subprocess.run(['screen', '-S', b['screen'], '-X', 'hardcopy', tmpfile], timeout=5, capture_output=True)
         if os.path.exists(tmpfile):
             with open(tmpfile, 'r', encoding='utf-8', errors='replace') as f:
@@ -2152,12 +2408,33 @@ def serve_panel():
 def serve_panel_config():
     return send_from_directory(os.path.join(STATIC_DIR, 'panel', 'config'), 'index.html')
 
+# 面板静态资源只放行这些；源码/配置类后缀一律 404
+_STATIC_DENY_SUFFIX = ('.py', '.pyc', '.pyo', '.json', '.md', '.sh', '.sql',
+                       '.db', '.log', '.ini', '.cfg', '.toml')
+
+
+def _static_allowed(path: str) -> bool:
+    low = str(path or '').lower()
+    if '__pycache__' in low or low.endswith(_STATIC_DENY_SUFFIX):
+        return False
+    return True
+
+
 @app.route('/panel/<path:p>')
 def serve_panel_static(p):
+    if not _static_allowed(p):
+        return jsonify({'error': 'not found'}), 404
     return send_from_directory(os.path.join(STATIC_DIR, 'panel'), p)
 
 @app.route('/<path:p>')
 def stat(p):
+    """根目录静态资源（登录页的 html/css/js/图标）。
+
+    2026-12-04：原来把整个 `web/` 当静态根，`GET /api.py` 能直接下载面板后端源码
+    （含鉴权逻辑与全部接口）。现在按后缀黑名单拦截源码/配置类文件。
+    """
+    if not _static_allowed(p):
+        return jsonify({'error': 'not found'}), 404
     return send_from_directory(STATIC_DIR, p)
 
 if __name__ == '__main__':
@@ -2170,6 +2447,10 @@ if __name__ == '__main__':
     _parser.add_argument('--bot-qq', default=None, help='单实例模式：机器人QQ号')
     _parser.add_argument('--bot-screen', default='bot', help='单实例模式：screen会话名')
     _args = _parser.parse_args()
+
+    # 安全基线：没有固定 secret_key 就不许起（否则所有会话重启即失效，且 Cookie 可伪造）
+    if not _require_secret_key():
+        raise SystemExit(1)
 
     # 动态发现所有已部署实例（install.sh 注册表 + 项目目录 + 硬编码）
     refresh_bots()

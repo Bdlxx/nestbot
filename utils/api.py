@@ -15,8 +15,22 @@ def _shorten_base64(s: str) -> str:
     return _B64_RE.sub(lambda m: f"base64://<{len(m.group(0)) - 9} chars>", s)
 
 
-HTTP_URL = get_napcat_http()
-ACCESS_TOKEN = get_access_token()
+# NapCat HTTP 地址与 token（2026-12-04：改成每次现读）。
+# 原来是 import 期的快照，面板改了 NAPCAT_HTTP / ACCESS_TOKEN 并 SIGUSR1 之后，
+# `http_get` 仍然用旧值 —— 表现为"面板显示改了，查询还是打到老地址/老 token"。
+# 现在每次调用现读（utils.config 自己带 mtime 缓存，没有额外 IO 成本）。
+def _napcat_base() -> str:
+    try:
+        return str(get_napcat_http() or "http://127.0.0.1:3000").rstrip("/")
+    except Exception:
+        return "http://127.0.0.1:3000"
+
+
+def _napcat_token() -> str:
+    try:
+        return str(get_access_token() or "")
+    except Exception:
+        return ""
 
 # ====== 平台后端（可选）======
 # 默认 None → 走 NapCat HTTP。QQ 官方机器人实例在启动时安装自己的实现
@@ -376,6 +390,30 @@ def send_message(event, message):
     else:
         print("WebSocket 未连接，无法发送")
 
+def http_get_napcat(action, params=None):
+    """NapCat HTTP 直连（**不受** `_HTTP_BACKEND` 影响）。
+
+    两个用途：
+    1. 没装平台后端时的默认查询路径（`http_get` 的最后一步）；
+    2. dual 实例的分流后端用它把"数字 ID"类查询交回 NapCat
+       （点赞 / 群成员列表 / 群信息），否则会被官方后端全接管，见 DualHost._http_route。
+    """
+    url = f"{_napcat_base()}/{action}"
+    query = dict(params or {})
+    token = _napcat_token()
+    if token:
+        query["access_token"] = token
+    try:
+        resp = requests.get(url, params=query or None, timeout=5)
+        if resp.status_code == 200:
+            return resp.json()
+        print(f"HTTP请求失败: {resp.status_code}")
+        return None
+    except Exception as e:
+        print(f"HTTP请求异常: {e}")
+        return None
+
+
 # 如果你还需要通过 HTTP 主动调用 API（如获取群成员列表），可保留以下函数
 def http_get(action, params=None):
     """通过 HTTP GET 调用 NapCat API（用于主动查询）
@@ -389,18 +427,4 @@ def http_get(action, params=None):
         except Exception as e:
             print(f"平台后端 {action} 异常: {e}")
             return None
-    url = f"{HTTP_URL}/{action}"
-    if ACCESS_TOKEN:
-        if params is None:
-            params = {}
-        params["access_token"] = ACCESS_TOKEN
-    try:
-        resp = requests.get(url, params=params, timeout=5)
-        if resp.status_code == 200:
-            return resp.json()
-        else:
-            print(f"HTTP请求失败: {resp.status_code}")
-            return None
-    except Exception as e:
-        print(f"HTTP请求异常: {e}")
-        return None
+    return http_get_napcat(action, params)

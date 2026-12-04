@@ -26,6 +26,11 @@ import json
 import os
 import shutil
 import time
+from datetime import datetime, timedelta, timezone
+
+# 备份文件名里的时间戳按北京时间（2026-12-04）：原来用 time.strftime 跟机器时区，
+# 服务器是 UTC 时备份名会比本地时间差 8 小时，排查时容易对不上。
+_BJ = timezone(timedelta(hours=8))
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -93,7 +98,7 @@ def main():
     groups_src = os.path.join(sdir, "data", "qqbot_groups.json")
     groups_dst = os.path.join(tdir, "data", "qqbot_groups.json")
 
-    ts = time.strftime("%Y%m%d-%H%M%S")
+    ts = datetime.now(_BJ).strftime("%Y%m%d-%H%M%S")
     cfg_bak = f"{tconf}.bak-dual-{ts}"
     bind_bak = f"{bind_dst}.bak-dual-{ts}" if os.path.isfile(bind_dst) else ""
 

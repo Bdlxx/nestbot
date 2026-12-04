@@ -214,7 +214,9 @@ def allowed_transports(gid: str) -> list[str]:
     mode = cfg["groups"].get(gid, cfg["global"])
     state = group_channel_state(gid)
     if mode == "official_only":
-        return ["official"] if "official" in ("dual", "official_only") and state in ("dual", "official_only") else []
+        # 2026-12-04 修：原写法 `"official" in ("dual", "official_only")` 是拿通道名去比状态名，
+        # 恒为 False，导致 official_only 模式返回空列表 → 投递器 order 为空 → 该群出站全部静默丢弃。
+        return ["official"] if state in ("dual", "official_only") else []
     if mode == "napcat_only":
         return ["napcat"] if state in ("dual", "napcat_only") else []
     if mode == "dual":

@@ -4,6 +4,8 @@
 import time
 import threading
 
+from utils.timeutil import log_stamp as _tz_log_stamp
+
 _LEVELS = ('debug', 'info', 'warn', 'error')
 
 # 群名/昵称缓存 {key: (name, ts)}，避免每条消息都调 HTTP API
@@ -15,7 +17,8 @@ _CACHE_GROUP_NAMES = {}
 
 
 def _fmt_time():
-    return time.strftime('%m-%d %H:%M:%S')
+    # 2026-12-04：日志时间按北京时间（原来用机器本地时区；服务器若是 UTC 会差 8 小时）
+    return _tz_log_stamp()
 
 
 def bot_name():

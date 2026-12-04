@@ -1,16 +1,31 @@
 # NestBot
 
-📦 基于 OneBot v11 的**可扩展 QQ 机器人框架**，预装 WordLib 词库插件 | [v1.1.0 发布说明](https://github.com/Bdlxx/NapCat-WordLibBot/releases/tag/v1.1.0)
+📦 基于 OneBot v11 的**可扩展 QQ 机器人框架**，预装 WordLib 词库插件 | [v1.1.0 发布说明](https://github.com/Bdlxx/nestbot/releases/tag/v1.1.0)
 
-> **改名说明（阶段 0）**：对外显示名统一为 **NestBot**，仓库名 `nestbot`。
-> GitHub 仓库地址暂仍为 `Bdlxx/NapCat-WordLibBot`（改名需仓库 Settings 操作，旧链接自动重定向）。
+> **仓库改名（阶段 0）**：对外显示名 **NestBot**；两个仓库已改名为
+> `Bdlxx/nestbot`（主仓）与 `Bdlxx/nestbot-Plugins`（插件仓），旧链接由 GitHub 自动重定向。
 > **本版不改**代码包名 / import 名（`plugins.*`、`utils.*`）/ 配置目录 —— 下个大版本统一迁移；
 > 想现在就写 NoneBot 插件的，用新增的 `nestbot` 包（与老插件体系并存）。
+>
+> **时间约定**：日志、面板、推送卡片、签到/结婚的"今天"一律按 **北京时间（UTC+8）**，
+> 与服务器时区无关，统一走 `utils/timeutil.py`。
 
 ```bash
-# 一键部署（Ubuntu/Debian/CentOS）
-bash <(curl -s https://raw.githubusercontent.com/Bdlxx/NapCat-WordLibBot/master/install.sh)
+# 推荐：审计安装（下载 → 校验 sha256 → 看一遍 → 再执行）
+curl -fsSLO https://github.com/Bdlxx/nestbot/releases/latest/download/install.sh
+curl -fsSLO https://github.com/Bdlxx/nestbot/releases/latest/download/install.sh.sha256
+sha256sum -c install.sh.sha256
+less install.sh          # 先看一遍再跑
+bash install.sh
 ```
+
+```bash
+# 快速安装（拉 master，不校验；只在你信任网络与仓库时用）
+bash <(curl -s https://raw.githubusercontent.com/Bdlxx/nestbot/master/install.sh)
+```
+
+> 为什么有两种：快速那条拉的是 `master` 分支，内容随时变、也没有校验和，出了问题无法复现。
+> 审计那条来自 **Release 固定版本** + `sha256` 校验，发布产物由 `脚本/release_install.sh` 生成。
 
 ---
 
@@ -23,7 +38,8 @@ bash <(curl -s https://raw.githubusercontent.com/Bdlxx/NapCat-WordLibBot/master/
 
 ```bash
 # 1. 运行安装脚本（自动保存到 ~/napbot/）
-bash <(curl -s https://raw.githubusercontent.com/Bdlxx/NapCat-WordLibBot/master/install.sh)
+#    审计安装见上面的"下载 + 校验 sha256"；这条是快速路径
+bash <(curl -s https://raw.githubusercontent.com/Bdlxx/nestbot/master/install.sh)
 
 # 2. 主菜单选 1 部署新实例 → 输入机器人 QQ → 按向导填写昵称和主人 QQ → 扫码登录 → 启动 Bot
 ```
@@ -231,7 +247,7 @@ python web/api.py --bot-dir instances/123456 --bot-name Bot --bot-qq 123456789
 框架采用**动态加载**插件架构：主程序启动时扫描 `plugins/` 目录，凡导出 `handle()` 函数的
 `.py` 文件都会自动加载（无需手动注册，Web 面板同样自动识别）。
 
-> 插件已拆分到独立仓库 [NapCat-WordLibBot-Plugins](https://github.com/Bdlxx/NapCat-WordLibBot-Plugins)，
+> 插件已拆分到独立仓库 [nestbot-Plugins](https://github.com/Bdlxx/nestbot-Plugins)，
 > `install.sh` 部署/更新实例时自动从该仓库拉取插件到 `plugins/` 目录。本仓库仅内置核心词库插件。
 
 ### SDK 规范
@@ -329,7 +345,7 @@ WebUI 自动识别 `commands`（文本）、`settings`（开关/数字）、`mes
 
 ### 插件仓库插件（install.sh 自动安装）
 
-以下插件由 [NapCat-WordLibBot-Plugins](https://github.com/Bdlxx/NapCat-WordLibBot-Plugins) 提供，
+以下插件由 [nestbot-Plugins](https://github.com/Bdlxx/nestbot-Plugins) 提供，
 部署实例时 `install.sh` 自动拉取；更新用「实例管理 → 更新插件」：
 
 | 插件 | 功能 |

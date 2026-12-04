@@ -34,18 +34,25 @@ class NapcatTransport(Transport):
                  log: Callable[[str], None] = print) -> None:
         super().__init__(on_event)
         self.url = url
+        # 语义（2026-12-04 起）：<=0 = 不重连（单次连接，测试/回退用）；
+        # >0 = 启用重连，具体的 1→2→4→…→30 退避由 _run_loop 自己管
         self.reconnect_sec = reconnect_sec
         self._app_factory = app_factory or websocket.WebSocketApp
         self._log = log
         self._app = None
         self.ws = None
         self._thread: Optional[threading.Thread] = None
+        # 重连/健康（2026-12-04）：外层自己管退避，health() 暴露给面板/排错
+        self._stop_evt = threading.Event()
+        self._reconnects = 0
+        self._last_rx_at = 0.0
         # P1：本地消息库（None = 不镜像；见 core/store.py）
         self.store = store
         self._ws_proxy = None
 
     # ---- 生命周期 ----
     def start(self) -> None:
+        self._stop_evt.clear()
         self._app = self._app_factory(
             self.url,
             on_open=self._on_open,
@@ -54,14 +61,43 @@ class NapcatTransport(Transport):
             on_close=self._on_close,
         )
         self._thread = threading.Thread(
-            target=self._app.run_forever,
-            kwargs={"reconnect": self.reconnect_sec},
+            target=self._run_loop,
             name="napcat-ws",
             daemon=True,
         )
         self._thread.start()
 
+    def _run_loop(self) -> None:
+        """外层重连循环：1→2→4→…→30 秒退避。
+
+        `WebSocketApp.run_forever(reconnect=N)` 是**固定间隔**，没法退避；协议端重启
+        （CLAUDE.md 铁律里就有）时固定 5 秒会刷日志、也可能被对端限流。
+        `reconnect_sec<=0` 表示不重连（单次连接，测试/回退用）。
+        """
+        backoff = 1
+        while not self._stop_evt.is_set():
+            app = self._app
+            if app is None:
+                break
+            try:
+                app.run_forever()
+            except Exception as e:
+                self._log(f"WS 运行异常: {type(e).__name__}: {e}")
+            if self._stop_evt.is_set() or self.reconnect_sec <= 0:
+                break
+            self._reconnects += 1
+            self._log(f"{backoff}s 后重连（第 {self._reconnects} 次）…")
+            if self._stop_evt.wait(backoff):
+                break
+            backoff = self.next_backoff(backoff)
+
+    @staticmethod
+    def next_backoff(current: int, cap: int = 30) -> int:
+        """退避序列：1 → 2 → 4 → 8 → 16 → 30 → 30 …"""
+        return min(max(1, int(current)) * 2, int(cap))
+
     def stop(self) -> None:
+        self._stop_evt.set()
         app, self._app = self._app, None
         ws, self.ws = self.ws, None
         proxy, self._ws_proxy = self._ws_proxy, None
@@ -84,10 +120,16 @@ class NapcatTransport(Transport):
             at_all=True, quote=True, recall_other=True, member_list=True, like=True,
         )
 
+    def health(self) -> dict:
+        return {"transport": self.name, "online": self.online,
+                "reconnects": int(self._reconnects),
+                "last_rx_at": int(self._last_rx_at)}
+
     # ---- WS 回调 ----
     def _on_open(self, ws) -> None:
         self.ws = ws
         self._online = True
+        self._last_rx_at = time.time()
         self._ws_proxy = self.store.wrap_ws(ws, self.name) if self.store is not None else ws
         utils.ws.ws = self._ws_proxy
         self._log("WebSocket 连接成功，等待事件...")
@@ -135,6 +177,7 @@ class NapcatTransport(Transport):
         self._log(f"连接错误: {error}")
 
     def _on_message(self, ws, message) -> None:
+        self._last_rx_at = time.time()
         try:
             event = json.loads(message)
         except Exception as e:

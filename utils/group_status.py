@@ -145,12 +145,9 @@ def try_handle(event):
         gname = get_group_name(event.get("group_id")) or ""
     except Exception:
         pass
-    from datetime import datetime
-    try:
-        import zoneinfo
-        now = datetime.now(zoneinfo.ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M")
-    except Exception:
-        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    # 2026-12-04：统一走 utils.timeutil（北京时间），去掉"拿不到 tzdata 就退回机器本地"的分支
+    from utils.timeutil import stamp as _tz_stamp
+    now = _tz_stamp("%Y-%m-%d %H:%M")
 
     rows = _plugin_rows(gid)
     title = gname or f"群 {gid}"      # 标题只放群名（不写"群状态"字样）

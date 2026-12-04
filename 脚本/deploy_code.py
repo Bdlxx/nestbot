@@ -7,9 +7,8 @@ NapCat 实例是 `main.py`，官方机器人实例是 `qqbot_main.py`。
 NapCat 入口，官方机器人静默掉线。以后一律用这个脚本同步。
 
 同步内容：
-- `transports/` `core/` `db/` → 所有实例
+- `transports/` `core/` `db/` `utils/` → 所有实例
 - `platforms/` → 只有本来就存在 `platforms/` 的实例（官方）
-- `utils/api.py` → 单独同步（P3 起带投递器钩子；不改插件依赖）
 - 入口：`config.json` 的 `PLATFORM == "qq_official"` → `qqbot_main.py`，否则 `main.py`
 - 如果实例里还没有 `main_legacy.py`，用仓库里的旧入口模板补上
   （NapCat → `main_legacy.py`，官方 → `qqbot_main_legacy.py`；绝不拿新入口冒充回退文件）
@@ -28,11 +27,14 @@ import shutil
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CODE_DIRS = ("transports", "core", "db", "delivery", "platforms")
+CODE_DIRS = ("transports", "core", "db", "delivery", "platforms", "utils")
 IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc")
 
-# 这些文件单独同步（不属于整个目录，但 P3 起 utils/api.py 多了投递器钩子）
-CODE_FILES = ("utils/api.py", "utils/textcmd.py", "utils/group_status.py")
+# 2026-12-04：utils/ 改成整目录同步。原来只同步下面三个文件，改
+# utils/group_state.py（通道管控）、utils/plugin_toggle.py（分群开关）、
+# utils/log.py、utils/config.py 都不会生效 —— 会出现"代码修了但线上没变"的假象。
+# 只有不属于上面任何目录的零散文件才需要写进这里。
+CODE_FILES = ()
 
 
 def _instances(names):

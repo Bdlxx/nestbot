@@ -48,6 +48,7 @@ sys.stderr = Tee()
 from utils.config import get_config as _get_cfg
 from utils.command_table import build_command_table
 from utils.api import send_message
+from utils.plugin_runner import run_plugin
 
 # WebSocket 连接地址：**必须**写在实例 config.json 的 WS_URL 里（含 access_token）。
 # 这里绝不硬编码 token —— 本仓库是公开的，写进来的凭据等于公开；
@@ -137,8 +138,16 @@ def _panel_allowed_bots(user_id):
 plugin_handlers = []
 plugin_meta_by_handler = {}  # {handler: name_cn}，用于日志标注处理插件
 loaded_plugins_info = {}  # {name: {name_cn, version, desc, ...}}
+broken_plugins = {}  # {name: 错误}：导入失败被跳过的插件（面板/日志可见，便于排查）
 for finder, name, ispkg in pkgutil.iter_modules(plugins.__path__):
-    module = importlib.import_module(f"plugins.{name}")
+    try:
+        module = importlib.import_module(f"plugins.{name}")
+    except Exception as _e:
+        # 单个插件导入期的副作用（写配置/建目录/连库）失败，不许拖垮整个 bot ——
+        # 与官方侧 platforms/qq_official.py 的插件加载保持一致（那边一直是 try/continue）。
+        broken_plugins[name] = f"{type(_e).__name__}: {_e}"
+        print(f"  [!] {name} 导入失败，已跳过（其余插件照常）：{broken_plugins[name]}")
+        continue
     if hasattr(module, "handle"):
         plugin_handlers.append(module.handle)
 
@@ -303,7 +312,8 @@ def handle_event(event):
             from utils.log import set_current_plugin
             set_current_plugin(pname)
             try:
-                handled = handler(event)
+                # 单个插件抛异常只算"没处理"，不能让它吃掉后面所有插件 + 内置 NoneBot
+                handled = run_plugin(handler, event, name=pname)
             finally:
                 set_current_plugin(None)
             if handled:
@@ -362,7 +372,8 @@ def main():
                     _nestbot.stop()
                 return
             print("[双接入] 启动失败，回落 NapCat-only")
-        except Exception as e:
+        except (Exception, SystemExit) as e:
+            # SystemExit 也要接住：官方接入失败只该回落 NapCat，不该让整个进程退出
             import traceback
             print(f"[双接入] 装配失败，回落 NapCat-only：{type(e).__name__}: {e}")
             traceback.print_exc()

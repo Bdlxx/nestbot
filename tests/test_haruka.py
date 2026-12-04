@@ -644,5 +644,97 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(hb.cfgv("nope.nothing", "x"), "x")
 
 
+class SubscribeAsyncTest(unittest.TestCase):
+    """「关注」的 B 站查询必须离开收线程（2026-12-04，审查 S1-9）。
+
+    原来 `_cmd_sub` 在 handle() 里同步调 `_resolve_user()`（b23 解析 / 名片 / 搜索），
+    net.timeout 最长 60 秒 → 收线程整段被占，全站消息排队。
+    现在：handle 立刻返回 True，查询在后台线程；超过 5 秒未完成先回"正在查询"。
+    """
+
+    class _StoreStub:
+        def __init__(self):
+            self.added = []
+            self.subs = {}
+
+        def name(self, uid):
+            return ""
+
+        def has_sub(self, target, uid):
+            return uid in self.subs.get(target, {})
+
+        def add_sub(self, target, uid, name):
+            self.added.append((target, uid, name))
+            self.subs.setdefault(target, {})[uid] = name
+
+        def subs_of(self, target):
+            return self.subs.get(target, {})
+
+    def setUp(self):
+        self._orig = (hb._resolve_user, hb.send_message, hb._check_perm, hb._store)
+        self.sent = []
+        self.store = self._StoreStub()
+        hb.send_message = lambda _ev, msg: self.sent.append(msg)
+        hb._check_perm = lambda _ev: True
+        hb._store = self.store
+
+    def tearDown(self):
+        hb._resolve_user, hb.send_message, hb._check_perm, hb._store = self._orig
+
+    def _event(self):
+        return {"post_type": "message", "message_type": "group", "group_id": 123,
+                "user_id": 999, "self_id": 10002, "raw_message": "关注 546195"}
+
+    def test_cmd_sub_returns_without_network(self):
+        import threading as _t
+        import time as _tm
+
+        seen_threads = []
+
+        def slow_resolve(arg):
+            seen_threads.append(_t.current_thread().name)
+            _tm.sleep(0.2)
+            return "546195", "老番茄", ""
+
+        hb._resolve_user = slow_resolve
+        t0 = _tm.monotonic()
+        handled = hb._cmd_sub(self._event(), "关注 546195", "关注")
+        dt = _tm.monotonic() - t0
+        self.assertTrue(handled)
+        self.assertLess(dt, 0.1, f"_cmd_sub 被网络拖了 {dt:.2f}s")
+        # 查询可以已经在线程里跑起来了，但绝不能是收线程（这里就是测试主线程）
+        for _ in range(50):
+            if seen_threads:
+                break
+            _tm.sleep(0.01)
+        self.assertTrue(seen_threads, "后台查询线程没起来")
+        self.assertNotEqual(_t.current_thread().name, seen_threads[0])
+
+        # 等"回复已发出"（add_sub 比 send_message 早一瞬，别拿 added 当完成信号）
+        for _ in range(200):
+            if self.sent:
+                break
+            _tm.sleep(0.01)
+        self.assertEqual([(("group", "123"), "546195", "老番茄")], self.store.added)
+        self.assertTrue(any("老番茄" in m for m in self.sent), self.sent)
+
+    def test_finish_sub_error_paths(self):
+        hb._finish_sub(self._event(), "x", "", "", "B站接口风控（-352），请稍后再试")
+        self.assertEqual(["B站接口风控（-352），请稍后再试"], self.sent)
+
+        hb._finish_sub(self._event(), "不存在", "", "", "")
+        self.assertEqual(2, len(self.sent))
+        self.assertIn("不存在", self.sent[1])
+
+    def test_finish_sub_already(self):
+        self.store.subs[("group", "123")] = {"546195": "老番茄"}
+        hb._finish_sub(self._event(), "x", "546195", "老番茄", "")
+        self.assertEqual([], self.store.added)
+        self.assertTrue(self.sent)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+

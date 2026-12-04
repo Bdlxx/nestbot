@@ -140,11 +140,24 @@ class OfficialConfig:
 # ---------------------------------------------------------------------------
 
 class QqApiError(RuntimeError):
+    """官方接口/网关层面的错误。"""
+
     def __init__(self, message: str, *, code: Any = None, status: int = 0, raw: Any = None):
         super().__init__(message)
         self.code = code
         self.status = status
         self.raw = raw
+
+
+class MissingCredentials(QqApiError):
+    """实例配置里缺 QQ 官方凭据（AppID / AppSecret）。
+
+    2026-12-04：原来是 `raise SystemExit` —— 它属于 BaseException，dual 的两层
+    `except Exception` 都接不住，凭据写成空字符串时整个进程（连 NapCat）直接退出，
+    而代码注释承诺的是"官方启动失败，回落 NapCat-only"。
+    改成普通异常后：官方独占实例由 `transports/official.py::main` 转成退出码，
+    dual 由 `DualHost` 捕获后回落。
+    """
 
 
 class TokenProvider:
@@ -153,42 +166,62 @@ class TokenProvider:
     def __init__(self, config: OfficialConfig):
         self._cfg = config
         self._lock = threading.Lock()
+        # 刷新锁：只有拿它的人才做网络请求；`_lock` 只在读写内存字段时短暂持有。
+        # 2026-12-04 之前是"整个刷新过程都持 `_lock`"，token 过期时所有 request()
+        # （发送/撤回/上传/网关重连，连已经拿到有效 token 的读路径）一起排队，最长 30 秒。
+        self._refresh_lock = threading.Lock()
         self._token = ""
         self._expire_at = 0.0
+        self._refreshed_at = 0.0      # 上次成功刷新的时间（401 风暴去重，见 get）
 
     def get(self, *, force: bool = False) -> str:
+        # 记下"我是什么时候开始要 token 的"：等锁期间若有人刷新成功，且刷新时间晚于
+        # 这一刻，说明它已经替我等过了，直接复用（401 风暴里 N 个线程只发一次请求）。
+        t0 = time.time()
         with self._lock:
-            now = time.time()
-            if self._token and not force and now < self._expire_at - 60:
+            if self._token and not force and time.time() < self._expire_at - 60:
                 return self._token
-            urls = [self._cfg.token_url] if self._cfg.token_url else list(TOKEN_URLS)
-            last_err: Optional[Exception] = None
-            for url in urls:
+        with self._refresh_lock:
+            with self._lock:
+                if self._token and self._refreshed_at >= t0:
+                    return self._token
+                if self._token and not force and time.time() < self._expire_at - 60:
+                    return self._token
+            token, expire_at = self._fetch()
+            with self._lock:
+                self._token, self._expire_at = token, expire_at
+                self._refreshed_at = time.time()
+                return self._token
+
+    def _fetch(self) -> tuple[str, float]:
+        """真正去换 token（**不持 `_lock`**）。返回 (token, 过期时间)。"""
+        now = time.time()
+        urls = [self._cfg.token_url] if self._cfg.token_url else list(TOKEN_URLS)
+        last_err: Optional[Exception] = None
+        for url in urls:
+            try:
+                r = requests.post(
+                    url,
+                    json={"appId": self._cfg.app_id, "clientSecret": self._cfg.app_secret},
+                    timeout=15,
+                )
                 try:
-                    r = requests.post(
-                        url,
-                        json={"appId": self._cfg.app_id, "clientSecret": self._cfg.app_secret},
-                        timeout=15,
-                    )
-                    try:
-                        data = r.json()
-                    except Exception:
-                        data = {}
-                    if isinstance(data, dict) and data.get("access_token"):
-                        self._token = str(data["access_token"])
-                        ttl = int(data.get("expires_in") or 7200)
-                        self._expire_at = now + max(300, ttl)
-                        _log(f"已获取 access_token（{ttl}s 有效）")
-                        return self._token
-                    code = (data or {}).get("code")
-                    msg = (data or {}).get("message") or f"HTTP {r.status_code}"
-                    last_err = QqApiError(f"获取 access_token 失败: {code} {msg}", code=code,
-                                          status=r.status_code, raw=data)
-                    _log(str(last_err))
-                except Exception as e:  # 网络错误换下一个地址
-                    last_err = e
-                    _log(f"获取 access_token 异常（{url}）: {type(e).__name__}: {e}")
-            raise last_err or QqApiError("获取 access_token 失败（没有可用地址）")
+                    data = r.json()
+                except Exception:
+                    data = {}
+                if isinstance(data, dict) and data.get("access_token"):
+                    ttl = int(data.get("expires_in") or 7200)
+                    _log(f"已获取 access_token（{ttl}s 有效）")
+                    return str(data["access_token"]), now + max(300, ttl)
+                code = (data or {}).get("code")
+                msg = (data or {}).get("message") or f"HTTP {r.status_code}"
+                last_err = QqApiError(f"获取 access_token 失败: {code} {msg}", code=code,
+                                      status=r.status_code, raw=data)
+                _log(str(last_err))
+            except Exception as e:  # 网络错误换下一个地址
+                last_err = e
+                _log(f"获取 access_token 异常（{url}）: {type(e).__name__}: {e}")
+        raise last_err or QqApiError("获取 access_token 失败（没有可用地址）")
 
 
 # ---------------------------------------------------------------------------
@@ -407,11 +440,22 @@ class ReplyBook:
         self._data: dict[tuple, dict] = {}
         self._ttl = ttl
         self._max_seq = max_seq
+        self._dirty = False      # seq 变了但还没落盘（重启后要接着用，见 snapshot）
 
-    def begin(self, key: tuple, msg_id: str = "", event_id: str = "") -> None:
+    @property
+    def max_seq(self) -> int:
+        return self._max_seq
+
+    def begin(self, key: tuple, msg_id: str = "", event_id: str = "",
+              seq: int = 0) -> None:
+        """开一段新的被动回复上下文。
+
+        `seq` 是**已用过的** msg_seq（重启恢复时从群记录里带回来）：官方按
+        `(msg_id, msg_seq)` 去重，重启后从 0 重排会让新回复被判成重复而静默丢弃。
+        """
         with self._lock:
             self._data[key] = {"msg_id": msg_id, "event_id": event_id,
-                               "seq": 0, "ts": time.time()}
+                               "seq": int(seq or 0), "ts": time.time()}
 
     def next(self, key: tuple) -> dict:
         """拿下一个被动回复参数；没有上下文时返回 {}（→ 主动消息）。"""
@@ -423,12 +467,25 @@ class ReplyBook:
                 self._data.pop(key, None)
                 return {}
             cur["seq"] += 1
+            self._dirty = True
             if cur["seq"] > self._max_seq:
                 # 同一个 msg_id 回复次数用完了，后面的只能走主动消息
                 return {"exhausted": True, "msg_id": "", "event_id": "", "msg_seq": 1}
             return {"msg_id": cur.get("msg_id") or "",
                     "event_id": cur.get("event_id") or "",
                     "msg_seq": cur["seq"]}
+
+    def snapshot(self) -> dict:
+        """{{("group", gid): 已用到的 seq}}：给运行时装进 qqbot_groups.json。"""
+        with self._lock:
+            return {k: int(v.get("seq") or 0) for k, v in self._data.items()}
+
+    def take_dirty(self) -> bool:
+        """取走"有未落盘变更"标志（避免每 15 秒都写盘）。"""
+        with self._lock:
+            d = self._dirty
+            self._dirty = False
+            return d
 
     def key_for(self, message_type: str, group_id: str = "", user_id: str = "") -> tuple:
         return ("group", str(group_id)) if message_type == "group" else ("user", str(user_id))
@@ -646,6 +703,20 @@ class OneBotWsShim:
             return {"message_id": mid}
         raise QqApiError(f"QQ 官方机器人不支持动作 {action}")
 
+    def _remember_sent(self, mid: str, key: tuple) -> None:
+        """记下 message_id → (group/user, openid)，撤回时要用。
+
+        2026-12-04：原来是裸 `self._sent[mid] = key`，只增不减 —— 每条发出的消息留一条，
+        长跑几个月就是几十万条（内存与撤回查找一起变慢）。现在按插入顺序滚动淘汰。
+        """
+        mid = str(mid or "")
+        if not mid:
+            return
+        with self._lock:
+            self._sent[mid] = key
+            while len(self._sent) > 2000:
+                self._sent.pop(next(iter(self._sent)), None)
+
     def upload_media(self, message_type: str, target_id: str, path: str,
                      file_type: int = 1) -> str:
         """本地文件 → 官方素材库，返回 file_info（qqbot-media://…）。"""
@@ -731,8 +802,7 @@ class OneBotWsShim:
             resp = self.api.send_c2c_text(target_id, text, **ids)
         mid = str((resp or {}).get("id") or "")
         if mid:
-            with self._lock:
-                self._sent[mid] = key
+            self._remember_sent(mid, key)
         return resp
 
     def _send_markdown(self, mt: str, target_id: str, key: tuple, part: dict) -> dict:
@@ -754,8 +824,7 @@ class OneBotWsShim:
             resp = self.api.send_c2c_markdown(target_id, content, keyboard=keyboard, **ids)
         mid = str((resp or {}).get("id") or "")
         if mid:
-            with self._lock:
-                self._sent[mid] = key
+            self._remember_sent(mid, key)
         return resp
 
     def _send_card(self, mt: str, target_id: str, key: tuple, part: dict) -> dict:
@@ -767,8 +836,7 @@ class OneBotWsShim:
             resp = self.api.send_c2c_card(target_id, card, **ids)
         mid = str((resp or {}).get("id") or "")
         if mid:
-            with self._lock:
-                self._sent[mid] = key
+            self._remember_sent(mid, key)
         return resp
 
     def _send_media(self, mt: str, target_id: str, key: tuple, part: dict) -> dict:
@@ -787,8 +855,7 @@ class OneBotWsShim:
             resp = self.api.send_c2c_media(target_id, file_info, **ids)
         mid = str((resp or {}).get("id") or "")
         if mid:
-            with self._lock:
-                self._sent[mid] = key
+            self._remember_sent(mid, key)
         return resp
 
     # ---- 给 utils.api.http_get 的兜底实现 ----
@@ -1270,11 +1337,15 @@ class QQGatewayClient:
     def __init__(self, api: QQOpenApi, cfg: OfficialConfig,
                  on_dispatch: Callable[[str, dict, str], None],
                  on_status: Callable[[bool, str], None],
-                 log: Callable[[str], None] = _log):
+                 log: Callable[[str], None] = _log,
+                 on_interaction: Optional[Callable[[dict], None]] = None):
         self.api = api
         self.cfg = cfg
         self.on_dispatch = on_dispatch
         self.on_status = on_status
+        # 按钮回调的"快速 ack"钩子：在网关线程里立刻响应，不排到事件 worker 后面
+        # （官方要求 5 秒内 ack，worker 正忙着回 AI 消息时必然超时）。
+        self.on_interaction = on_interaction
         self._log = log
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -1358,6 +1429,7 @@ class QQGatewayClient:
 
             ws.settimeout(1.0)
             last_hb = time.time()
+            last_rx = time.time()
             while not self._stop.is_set():
                 if time.time() - last_hb >= interval:
                     self._send(ws, {"op": 1, "d": self._last_seq})
@@ -1365,11 +1437,20 @@ class QQGatewayClient:
                 try:
                     raw = ws.recv()
                 except websocket.WebSocketTimeoutException:
+                    # 半开连接（对端静默、TCP 没有 FIN/RST）时 recv 会一直超时：
+                    # 光发心跳永远发现不了，于是"面板显示在线、实际零事件"。
+                    # 超过两个心跳周期一个帧都没收到 → 主动断开走重连。
+                    if self.silent_too_long(time.time(), last_rx, interval):
+                        raise QqApiError(
+                            "网关静默超时："
+                            f"{int(time.time() - last_rx)}s 没收到任何帧"
+                            f"（心跳间隔 {interval:.0f}s）")
                     continue
                 except Exception as e:
                     raise QqApiError(f"网关接收异常: {type(e).__name__}: {e}")
                 if not raw:
                     raise QqApiError("网关连接被关闭（空帧）")
+                last_rx = time.time()
                 try:
                     payload = json.loads(raw)
                 except Exception:
@@ -1385,6 +1466,28 @@ class QQGatewayClient:
             except Exception:
                 pass
             self.on_status(False, "网关连接已断开")
+
+    def _safe_ack(self, d: dict) -> None:
+        """网关线程里的按钮 ack（丢进独立线程，失败只记日志）。"""
+        try:
+            if self.on_interaction is not None:
+                self.on_interaction(d or {})
+        except Exception as e:
+            self._log(f"按钮回调快速 ack 异常: {type(e).__name__}: {e}")
+
+    @staticmethod
+    def silent_too_long(now: float, last_rx: float, interval: float) -> bool:
+        """网关静默判定：超过两个心跳周期没有任何入站帧，就当作连接已死。
+
+        官方网关在 NAT/中间设备丢包时会留半开连接：TCP 没有 FIN/RST，
+        `recv` 一直超时、心跳一直能发出去，`online` 永远为真 —— 表现为
+        "面板在线、消息不来"。这个纯函数给单测用，不要塞进循环里算。
+        """
+        try:
+            limit = max(10.0, float(interval) * 2)
+        except (TypeError, ValueError):
+            limit = 90.0
+        return (float(now) - float(last_rx)) > limit
 
     def _send(self, ws, payload: dict) -> None:
         ws.send(json.dumps(payload, ensure_ascii=False))
@@ -1408,6 +1511,10 @@ class QQGatewayClient:
                 self._log("Resume 成功，事件补发中")
                 self.on_status(True, "")
             elif t:
+                if t == "INTERACTION_CREATE" and self.on_interaction is not None:
+                    # 单独起线程 ack：既不吃 worker 的排队，也不让一次 HTTP 卡住收帧循环
+                    threading.Thread(target=self._safe_ack, args=(d,),
+                                     name="qq-ack", daemon=True).start()
                 self.on_dispatch(t, d, str(payload.get("id") or ""))
             return "ok"
         if op == 1:
@@ -1463,6 +1570,10 @@ class QQOfficialRuntime:
         self._autobind = None
         # 发言人自动识别（openid → QQ号）的节流：{(group_openid, user_openid): ts}
         self._user_ident_at: dict[tuple, float] = {}
+        # 按钮回调 ack 去重（{interaction_id: ts}，只留最近 500 条）：
+        # 网关线程与事件 worker 两个入口都会尝试 ack，官方每个 id 只接受一次。
+        self._acked: dict[str, float] = {}
+        self._ack_lock = threading.Lock()
         # 主动消息权限（与「获取全部群消息」是两个独立权限）
         self._active_denied: set[str] = set()
         self._bind_codes: dict[tuple, tuple] = {}
@@ -1513,6 +1624,7 @@ class QQOfficialRuntime:
     def _status_loop(self) -> None:
         while not self._stop.wait(15):
             self._write_status()
+            self._persist_reply_seq()      # 被动回复的 msg_seq 兜底落盘（见 _persist_reply_seq）
 
     # ---- 启动 ----
     def start(self) -> None:
@@ -1520,7 +1632,7 @@ class QQOfficialRuntime:
         self.load_config()
         missing = self.official.missing()
         if missing:
-            raise SystemExit(
+            raise MissingCredentials(
                 "实例 config.json 缺少 QQ 官方机器人凭据：" + ", ".join(missing) +
                 "\n请在 QQ 开放平台（q.qq.com）「开发设置」里复制 AppID / AppSecret，"
                 "填进 " + os.path.join(self.dir, "config.json"))
@@ -1551,16 +1663,22 @@ class QQOfficialRuntime:
         if getattr(self, "install_global", True):
             utils.ws.ws = (self.store.wrap_ws(self.shim, "official")
                            if getattr(self, "store", None) is not None else self.shim)
-        try:
-            import utils.api as _api
-            _api.set_http_backend(self.shim.http_api)
-        except Exception as e:
-            _log(f"安装 http_get 后端失败（部分查询会退回 NapCat 地址）: {e}")
+            # 2026-12-04：set_http_backend 原来漏在这个开关外面 —— dual 实例
+            # （install_global=False）也会被装上官方后端，于是 NapCat 侧的
+            # send_like / get_group_member_list / get_group_info 全被官方语义接管：
+            # 点赞恒失败、排行昵称丢失、日志群名退化成群号。
+            # 现在只有"官方独占进程"才装；dual 的 http_get 由 DualHost 装分流后端。
+            try:
+                import utils.api as _api
+                _api.set_http_backend(self.shim.http_api)
+            except Exception as e:
+                _log(f"安装 http_get 后端失败（部分查询会退回 NapCat 地址）: {e}")
 
         self.gateway = QQGatewayClient(
             self.api, self.official,
             on_dispatch=self._enqueue,
             on_status=self._on_status,
+            on_interaction=self._ack_interaction_fast,
         )
         ctrl_path = str(self._cfg.get("QQ_CONTROL_SOCKET") or
                         os.path.join(self.dir, "data", "control.sock"))
@@ -1646,8 +1764,14 @@ class QQOfficialRuntime:
             ts = int(info.get("last_seen") or 0)
             mid = str(info.get("msg_id") or "")
             if mid and now - ts < 3300:
+                seq = info.get("seq")
+                if seq is None:
+                    # 老文件没有 seq 字段：宁可这条改走主动消息，也不要把用过的
+                    # msg_seq 再发一遍（官方按 (msg_id, msg_seq) 去重，会静默丢弃）
+                    seq = self.book.max_seq
                 self.book.begin(("group", gid), msg_id=mid,
-                                event_id=str(info.get("event_id") or ""))
+                                event_id=str(info.get("event_id") or ""),
+                                seq=int(seq or 0))
 
     def _remember_group(self, gid: str, msg_id: str = "", event_id: str = "") -> None:
         """记录最近见过的群（官方平台没有群列表接口，这是唯一的群来源）。
@@ -1670,6 +1794,11 @@ class QQOfficialRuntime:
         if now - self._groups_written_at < 30:
             return
         self._groups_written_at = now
+        self._persist_reply_seq()
+        self._write_known_groups()
+
+    def _write_known_groups(self) -> None:
+        """原子写 qqbot_groups.json（群记录 + msg_seq）。"""
         try:
             os.makedirs(os.path.join(self.dir, "data"), exist_ok=True)
             tmp = self._groups_file() + ".tmp"
@@ -1678,6 +1807,31 @@ class QQOfficialRuntime:
             os.replace(tmp, self._groups_file())
         except Exception as e:
             _log(f"写群记录失败: {e}")
+
+    def _persist_reply_seq(self) -> None:
+        """把被动回复已用到的 msg_seq 写回群记录（官方按 (msg_id,msg_seq) 去重）。
+
+        2026-12-04：重启后 `book.begin` 把 seq 重置为 0，`next()` 又从 1 开始，
+        于是 60 分钟窗口内重启会**复用已经发过的 seq**，官方判重复后静默丢弃整条回复。
+        现在每次分配 seq 都置 dirty，由 `_status_loop`（15 秒）和群记录写盘时带出去。
+        """
+        try:
+            if not self.book.take_dirty():
+                return
+            changed = False
+            for key, seq in self.book.snapshot().items():
+                if not key or key[0] != "group":
+                    continue
+                rec = self._known_groups.get(str(key[1]))
+                if rec is None:
+                    continue
+                if int(rec.get("seq") or 0) != int(seq or 0):
+                    rec["seq"] = int(seq or 0)
+                    changed = True
+            if changed:
+                self._write_known_groups()
+        except Exception as e:
+            _log(f"写回 msg_seq 失败（不影响发送）：{e}")
 
     def _control_status(self) -> dict:
         groups = set(self.official.group_aliases) | set(self._known_groups)
@@ -1750,11 +1904,46 @@ class QQOfficialRuntime:
             pass
         _log(f"官方机器人在群状态：{gnum or gid} → {'在群' if in_group else '退群'}")
 
+    def _ack_once(self, iid: str) -> bool:
+        """`interaction_id` 只 ack 一次（官方每个 id 只接受一次确认）。
+
+        去重表只留最近 500 条，避免长跑膨胀；ack 失败会把它从表里删掉，
+        让另一个入口（worker）还有一次重试机会。
+        """
+        iid = str(iid or "")
+        if not iid:
+            return False
+        with self._ack_lock:
+            if iid in self._acked:
+                return False
+            self._acked[iid] = time.time()
+            while len(self._acked) > 500:
+                self._acked.pop(next(iter(self._acked)))
+        shim = getattr(self, "shim", None)
+        if shim is None:
+            return False
+        try:
+            shim.reply_interaction(iid, 0)
+            return True
+        except Exception as e:
+            _log(f"按钮回调 ack 失败: {type(e).__name__}: {e}")
+            with self._ack_lock:
+                self._acked.pop(iid, None)
+            return False
+
+    def _ack_interaction_fast(self, d: dict) -> None:
+        """网关线程收到 INTERACTION_CREATE 时立刻 ack（官方要求 5 秒内）。"""
+        self._ack_once(str((d or {}).get("id") or ""))
+
     def _handle_interaction(self, d: dict) -> None:
         """按钮回调（INTERACTION_CREATE）：先 ack，再把 button_data 交给注册的处理器。
 
         视频「在线观看」按钮走的就是这条路：点按钮不再往群里发「看视频 xxx」指令，
         平台把 button_data 推给我们，我们 ack 之后照旧用 NapCat 发视频。
+
+        2026-12-04：ack 已经提前到网关线程（`_ack_interaction_fast`）——原来排在这个
+        worker 后面，worker 正忙着回 AI 消息时必然超过官方 5 秒窗口，按钮时好时坏。
+        `_ack_once` 负责去重，两个入口谁先到谁发，后到的直接跳过。
         """
         iid = str(d.get("id") or "")
         resolved = ((d.get("data") or {}).get("resolved") or {})
@@ -1769,10 +1958,7 @@ class QQOfficialRuntime:
             gid = ""
         _log(f"按钮回调：data={button_data!r} group={gid or group_openid} user={user_openid}")
         # 先回应，避免用户端一直转圈；回应失败不影响后续发送
-        try:
-            self.shim.reply_interaction(iid, 0)
-        except Exception as e:
-            _log(f"按钮回调 ack 失败: {type(e).__name__}: {e}")
+        self._ack_once(iid)
         try:
             from utils.api import dispatch_interaction
             dispatch_interaction({"data": button_data, "interaction_id": iid,
@@ -2210,7 +2396,14 @@ class QQOfficialRuntime:
             self._reply_text(event, text)
             return
         kb = {"content": {"rows": [{"buttons": buttons}]}}
-        key = self._event_ids(event) if need_user else ("", "")
+        # 2026-12-04：key 顺序必须与 `_cmd_bind_verify` 的 `(goid, uoid)` 一致，
+        # 原来直接用 `_event_ids()` 的 `(uoid, goid)` → 验证成功后 pop 永远 miss，
+        # 提醒卡片撤不回、只能等 60 秒定时器。
+        if need_user:
+            _uoid, _goid = self._event_ids(event)
+            key = (_goid, _uoid)
+        else:
+            key = ("", "")
         try:
             from utils.api import ws_send
 

@@ -687,8 +687,11 @@ def _settings(ctx):
 
 
 def _fmt_ts(ts):
+    # 2026-12-04：面板里的时间统一按北京时间显示（原来跟服务器本地时区）
     try:
-        return time.strftime('%m-%d %H:%M:%S', time.localtime(int(ts)))
+        from utils.timeutil import fmt as _tz_fmt
+
+        return _tz_fmt(int(ts), '%m-%d %H:%M:%S', default='-')
     except Exception:
         return '-'
 

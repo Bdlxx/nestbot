@@ -63,7 +63,7 @@ __plugin_name_cn__ = "B站推送"
 __plugin_name_en__ = "haruka"
 __plugin_version__ = "1.0.0"
 __plugin_desc__ = "B站 UP 主动态/开播/下播推送到群，支持关注管理、@全体、权限开关"
-__plugin_author__ = "NapCat-WordLibBot（移植自 HarukaBot）"
+__plugin_author__ = "NestBot（移植自 HarukaBot）"
 
 # ============================================================================
 # 可配置项声明（面板据此**自动生成表单**，见 web/config_schema.py）
@@ -1679,20 +1679,64 @@ def _cmd_sub(event, raw, keyword):
     if not arg:
         send_message(event, format_push(cfgv("replies.usage", _DEFAULTS["replies"]["usage"]), cmd=keyword))
         return True
-    uid, name, error = _resolve_user(arg)
+    # 2026-12-04：B 站查询（b23 解析 / 名片 / 搜索）原来在 handle() 里同步做，收线程会被
+    # 卡 15–60 秒（全站消息排队，NapCat 侧还可能 ping 超时断连）。现在只解析参数就返回，
+    # 查询丢后台线程，查完再发结果；超过 5 秒没查完先回一句"正在查询"。
+    _resolve_sub_async(event, arg)
+    return True
+
+
+def _resolve_sub_async(event, arg):
+    done = threading.Event()
+
+    def _hint():
+        if not done.wait(5.0):
+            try:
+                send_message(event, "正在查询 B 站，请稍候…")
+            except Exception:
+                pass
+
+    def _work():
+        try:
+            uid, name, error = _resolve_user(arg)
+        except Exception as e:
+            _plog("error", f"关注查询异常：{type(e).__name__}: {e}")
+            try:
+                send_message(event, "查询失败，请稍后再试")
+            except Exception:
+                pass
+            return
+        finally:
+            done.set()
+        try:
+            _finish_sub(event, arg, uid, name, error)
+        except Exception as e:
+            # 后台线程里的异常绝不允许静默消失
+            _plog("error", f"关注落库/回复异常：{type(e).__name__}: {e}")
+            try:
+                send_message(event, "关注成功但回复失败，请稍后用「关注列表」确认")
+            except Exception:
+                pass
+
+    threading.Thread(target=_hint, name="haruka-hint", daemon=True).start()
+    threading.Thread(target=_work, name="haruka-resolve", daemon=True).start()
+
+
+def _finish_sub(event, arg, uid, name, error):
+    """关注查询完成后的落库 + 回复（在后台线程里跑）。"""
     if error:
         # 接口/风控类错误：原样告诉用户，别伪装成“找不到”
         send_message(event, error)
-        return True
+        return
     if not uid:
         send_message(event, format_push(cfgv("replies.not_found", _DEFAULTS["replies"]["not_found"]),
                                         arg=arg, reason="没有匹配的 UP"))
-        return True
+        return
     target = target_of(event)
     if _store.has_sub(target, uid):
         send_message(event, format_push(cfgv("replies.already", _DEFAULTS["replies"]["already"]),
                                         name=name, uid=uid))
-        return True
+        return
     _store.add_sub(target, uid, name)
     if target[0] == "group":
         # 群内订阅 = 自动打开本群推送开关（面板里也同步显示为「开」）
@@ -1701,7 +1745,6 @@ def _cmd_sub(event, raw, keyword):
     send_message(event, format_push(cfgv("replies.sub_ok", _DEFAULTS["replies"]["sub_ok"]),
                                     name=name, uid=uid, count=count))
     _plog("info", f"新关注：{name}（{uid}）@ {target[0]}:{target[1]}")
-    return True
 
 
 def _cmd_unsub(event, raw, keyword):

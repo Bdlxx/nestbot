@@ -73,6 +73,11 @@ class CommandRegistry:
             self._commands.append(cmd)
         return cmd
 
+    def clear(self):
+        """清空注册表（配置热重载时按新触发词重建；2026-12-04）。"""
+        with self._lock:
+            self._commands.clear()
+
     def match(self, raw):
         """匹配指令，返回 (command, matched_keyword)，未命中返回 (None, None)"""
         if not raw:
