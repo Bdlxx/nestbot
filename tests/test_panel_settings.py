@@ -76,7 +76,7 @@ class QQInputTest(unittest.TestCase):
 
 
 class SettingsApiTest(unittest.TestCase):
-    num = 987654          # 假实例编号，别撞真实例
+    num = "987654"        # 假实例编号（字符串键；支持非数字实例名），别撞真实例
 
     def setUp(self):
         self.dir = _make_instance()
@@ -171,7 +171,7 @@ class SettingsApiTest(unittest.TestCase):
 
 
 class SettingsPageTest(unittest.TestCase):
-    num = 987655
+    num = "987655"
 
     def setUp(self):
         self.dir = _make_instance()

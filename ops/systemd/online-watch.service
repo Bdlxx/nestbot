@@ -1,0 +1,15 @@
+[Unit]
+Description=BotNest 掉线监控（框架 + NapCat 邮件告警）
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/botnest
+ExecStart=/usr/bin/python3 /root/botnest/脚本/online_watch.py --daemon
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

@@ -400,6 +400,7 @@ from utils.api import send_message
 from utils.config import get_config, get_master_qq, get_bot_qq, get_bot_name
 from utils.plugin_toggle import is_enabled as _pt_enabled, set_enabled as _pt_set
 from utils.command_registry import CommandRegistry
+from utils.textcmd import command_text
 
 # ========== 配置 ==========
 DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
@@ -816,7 +817,7 @@ def download_image(url):
 # ======================================================
 
 def _do_encode_start(event, data=None):
-    raw_msg = event.get("raw_message", "").strip()
+    raw_msg = command_text(event)
     user_id = event.get("user_id")
     # ========== 转码功能 ==========
     if raw_msg == ENCODE_COMMAND:
@@ -825,7 +826,7 @@ def _do_encode_start(event, data=None):
         return True
 
 def _do_sign(event, data=None):
-    raw_msg = event.get("raw_message", "").strip()
+    raw_msg = command_text(event)
     user_id = event.get("user_id")
     # ========== 签到功能 ==========
     if raw_msg in SIGN_COMMANDS:
@@ -854,7 +855,7 @@ def _do_sign(event, data=None):
         return True
 
 def _do_praise(event, data=None):
-    raw_msg = event.get("raw_message", "").strip()
+    raw_msg = command_text(event)
     user_id = event.get("user_id")
     # ========== 赞我功能 ==========
     if raw_msg in PRAISE_COMMANDS:
@@ -881,7 +882,7 @@ def _do_praise(event, data=None):
         return True
 
 def _do_nickname(event, data=None):
-    raw_msg = event.get("raw_message", "").strip()
+    raw_msg = command_text(event)
     user_id = event.get("user_id")
     # ========== 自定义昵称 ==========
     if raw_msg.startswith(NICKNAME_COMMAND):
@@ -905,7 +906,7 @@ def _do_nickname(event, data=None):
         return True
 
 def _do_rank(event, data=None):
-    raw_msg = event.get("raw_message", "").strip()
+    raw_msg = command_text(event)
     user_id = event.get("user_id")
     # ========== 签到排行榜 ==========
     if raw_msg == RANK_COMMAND:
@@ -938,7 +939,7 @@ def _do_rank(event, data=None):
         return True
 
 def _do_add(event, data):
-    raw_msg = event.get("raw_message", "").strip()
+    raw_msg = command_text(event)
     user_id = event.get("user_id")
 # 添加词条（一步式精准）
     if raw_msg.startswith(ADD_WORD_COMMAND):
@@ -965,7 +966,7 @@ def _do_add(event, data):
             return True
 
 def _do_add_fuzzy(event, data):
-    raw_msg = event.get("raw_message", "").strip()
+    raw_msg = command_text(event)
     user_id = event.get("user_id")
 # 添加模糊词条（一步式模糊）
     if raw_msg.startswith(cmd("add_fuzzy", "添加模糊词条")):
@@ -987,7 +988,7 @@ def _do_add_fuzzy(event, data):
         return True
 
 def _do_delete(event, data):
-    raw_msg = event.get("raw_message", "").strip()
+    raw_msg = command_text(event)
     user_id = event.get("user_id")
 # 删除词条
     if raw_msg.startswith(DELETE_WORD_COMMAND):
@@ -1048,7 +1049,7 @@ def _do_delete(event, data):
             return True
 
 def _do_query(event, data):
-    raw_msg = event.get("raw_message", "").strip()
+    raw_msg = command_text(event)
     user_id = event.get("user_id")
 # 查询词条
     if raw_msg.startswith(QUERY_WORD_COMMAND):
@@ -1178,7 +1179,7 @@ _save()
 
 def handle_message(event: dict, data: dict) -> bool:
     global re
-    raw_msg = event.get("raw_message", "").strip()
+    raw_msg = command_text(event)
     user_id = event.get("user_id")
     wordlib = data["wordlib"]
     admins = data["admins"]
@@ -1431,7 +1432,7 @@ def handle_message(event: dict, data: dict) -> bool:
     return False
 
 def handle(event: dict) -> bool:
-    raw_msg = event.get("raw_message", "").strip()
+    raw_msg = command_text(event)
     user_id = event.get("user_id")
     post_type = event.get("post_type")
 

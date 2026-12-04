@@ -1387,6 +1387,27 @@ def fetch_dynamics(uid):
         raise full_error or exc
 
 
+def live_start_ts(prev_since, live_start, still_live):
+    """本次直播的起始时间戳（跨重启稳定）。
+
+    优先级：
+      1. 接口 live_time —— B站给的真实开播时刻，最准；
+      2. 之前落盘的 since —— 前提是这条直播在停机前就已经在播（still_live=True），
+         重启后必须继承它，否则下播时长会只算重启之后那一段；
+      3. 0 —— 都拿不到，交给调用方退化成"当前轮询时刻"。
+
+    still_live=False（这是一次新开播）时不用旧 since，避免把上一条直播的起始时间带过来。
+    """
+    try:
+        if live_start:
+            return int(live_start)
+        if still_live and prev_since:
+            return int(prev_since)
+    except (TypeError, ValueError):
+        pass
+    return 0
+
+
 def poll_live():
     """一轮直播轮询：批量查状态，按状态迁移推送
 
@@ -1405,7 +1426,8 @@ def poll_live():
             continue
         new_status = norm_live_status(info.get("live_status"))
         title = str(info.get("title") or "")
-        since = parse_live_time(info.get("live_time")) or now
+        live_start = parse_live_time(info.get("live_time"))   # 真实开播时刻（0=接口没给）
+        since = live_start or now                             # 新开播兜底：本轮轮询时刻
         if info.get("uname"):
             _store.set_name(uid, str(info.get("uname")))
         name = _store.name(uid) or str(info.get("uname") or "")
@@ -1426,7 +1448,10 @@ def poll_live():
                    "last_seen": int(old.get("ts") or 0)}
             _live_mem[uid] = mem
             if now - mem["last_seen"] > _DOWNTIME_TOLERANCE:
-                # 停机太久：静默同步到当前状态，不补发过期的开播/下播
+                # 停机太久：静默同步到当前状态，不补发过期的开播/下播。
+                # ⚠ 但"仍在播"必须继承开播时刻：否则下播时长只从重启那一刻算起。
+                if mem["status"] == 1 and new_status == 1:
+                    since = live_start_ts(mem.get("since"), live_start, True) or now
                 mem.update({"status": new_status, "since": since,
                             "title": title, "last_seen": now})
                 _store.set_live_state(uid, {"status": new_status, "since": since,
@@ -1438,6 +1463,13 @@ def poll_live():
         mem["last_seen"] = now
         if not event:
             mem["title"] = title
+            if new_status == 1 and not mem.get("since"):
+                # 正在直播但开播时刻没记到（常见：开播瞬间接口还没给 live_time）
+                _ts = live_start_ts(0, live_start, False)
+                if _ts:
+                    mem["since"] = _ts
+                    _store.set_live_state(uid, {"status": new_status, "since": _ts,
+                                                "title": title, "ts": now})
             continue
         mem.update({"status": new_status, "since": since, "title": title})
         _store.set_live_state(uid, {"status": new_status, "since": since,
@@ -1445,7 +1477,8 @@ def poll_live():
         if event == "on":
             push_live_on(uid, info, name=name)
         else:
-            push_live_off(uid, info, since=prev_since or since, name=name)
+            # 时长 = 下播时刻 − 开播时刻；开播时刻按 prev_since → live_time → 兜底 顺序取
+            push_live_off(uid, info, since=prev_since or live_start or since, name=name)
 
     if len(_live_mem) > 1000:  # 长期运行别让内存镜像只增不减
         alive = set(uids)

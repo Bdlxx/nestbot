@@ -3,6 +3,7 @@ import sys
 import json
 import re
 import signal
+import socket
 import subprocess
 import time
 import hashlib
@@ -64,6 +65,18 @@ LOGIN_ATTEMPTS = {}  # ip -> [timestamp, ...]
 MAX_LOGIN_ATTEMPTS = 5
 LOGIN_BLOCK_SECONDS = 900  # 15分钟
 
+def _client_ip():
+    """真实客户端 IP：面板在 nginx 后面，remote_addr 恒为 127.0.0.1；
+    不取 X-Forwarded-For 的话所有人共用一个限流桶（一个人错 5 次全员锁 15 分钟）。"""
+    xff = (request.headers.get('X-Forwarded-For') or '').split(',')[0].strip()
+    if xff:
+        return xff
+    xr = (request.headers.get('X-Real-IP') or '').strip()
+    if xr:
+        return xr
+    return request.remote_addr or '127.0.0.1'
+
+
 def _check_login_rate_limit(ip):
     now = time.time()
     if ip in LOGIN_ATTEMPTS:
@@ -91,9 +104,9 @@ def _check_csrf():
             origin = request.headers.get('Origin', '')
             referer = request.headers.get('Referer', '')
             allowed = False
-            if origin and 'xn--kivt1l.online' in origin:
+            if origin and 'bdlxx.com' in origin:
                 allowed = True
-            if referer and 'xn--kivt1l.online' in referer:
+            if referer and 'bdlxx.com' in referer:
                 allowed = True
             if not allowed:
                 return False
@@ -216,7 +229,8 @@ def discover_instances() -> dict:
             if not fname.endswith('.sh'):
                 continue
             qq = fname[:-3]
-            if not qq.isdigit():
+            # 实例标识允许纯数字 QQ，也允许 qqbot 这类短名（官方机器人没有 QQ 号）
+            if not re.match(r'^[0-9A-Za-z_-]{2,32}$', qq):
                 continue
             try:
                 env = {}
@@ -234,7 +248,7 @@ def discover_instances() -> dict:
             if project_dir in seen_dirs:
                 continue
             seen_dirs.add(project_dir)
-            result[int(qq) if qq.isdigit() else len(result) + 100] = {
+            result[qq] = {
                 'name': env.get('INST_BOT_NAME') or f"Bot_{qq}",
                 'screen': env.get('INST_SCREEN') or f"bot_{qq}",
                 'dir': project_dir,
@@ -244,6 +258,10 @@ def discover_instances() -> dict:
                 'container': env.get('INST_CONTAINER') or f"napcat_{qq}",
                 # 可选：NapCat WebUI 访问路径（供面板"打开 NapCat 面板"跳转用）
                 'napcat_webui': env.get('INST_NAPCAT_WEBUI', ''),
+                # 平台：onebot_v11（默认，NapCat） / qq_official（QQ 开放平台官方机器人）
+                'platform': (env.get('INST_PLATFORM') or 'onebot_v11').strip(),
+                'mode': (env.get('INST_MODE') or '').strip(),
+                'app_id': env.get('INST_APP_ID', '') or _instance_app_id(project_dir),
             }
 
     # 3. install.sh 项目目录规范（新布局 instances/<QQ> + 旧布局 /root/mybot_<QQ>）
@@ -258,9 +276,9 @@ def discover_instances() -> dict:
             qq = d[len(INST_PROJECT_PREFIX):]
         else:
             continue
-        if not qq.isdigit() or d in seen_dirs:
+        if not re.match(r'^[0-9A-Za-z_-]{2,32}$', qq) or d in seen_dirs:
             continue
-        _add(int(qq), {
+        _add(qq, {
             'name': f"Bot_{qq}",
             'screen': f"bot_{qq}",
             'dir': d,
@@ -268,11 +286,13 @@ def discover_instances() -> dict:
             'master': _read_master_qq(d),
             'napcat_port': 3000,
             'container': f"napcat_{qq}",
+            'platform': 'onebot_v11',
+            'app_id': '',
         })
 
     # 未发现任何实例时，展示示例实例（123456）
     if not result:
-        result[123456] = dict(EXAMPLE_BOT)
+        result['123456'] = dict(EXAMPLE_BOT)
 
     return result
 
@@ -294,12 +314,57 @@ def _napcat_http_info(b):
     return str(http).rstrip('/'), str(cfg.get('ACCESS_TOKEN') or '')
 
 
+def _instance_app_id(project_dir):
+    """官方实例的 AppID：注册文件没写时从 config.json 的 QQ_APP_ID 读（只读展示用）。"""
+    cfg = read_json(os.path.join(project_dir or '', 'config.json'))
+    return str(cfg.get('QQ_APP_ID') or '')
+
+
+def _is_official(b):
+    """True = QQ 开放平台官方机器人实例（没有 NapCat 容器/二维码）"""
+    return str((b or {}).get('platform') or '').strip() == 'qq_official'
+
+
+def _official_status(b):
+    """读官方机器人进程自己写的状态文件（<实例>/data/qqbot_status.json）。
+
+    面板是独立进程，不能直接问 bot；进程每 15 秒落一次盘，超过 90 秒没更新
+    就按「进程没起来/已停止」展示。
+    """
+    out = {'online': False, 'login': None, 'error': '', 'webui': '',
+           'platform': 'qq_official', 'qq': str(b.get('app_id') or ''),
+           'name': b.get('name') or ''}
+    path = os.path.join(b.get('dir', ''), 'data', 'qqbot_status.json')
+    st = read_json(path)
+    if not st:
+        out['error'] = '还没有官方机器人状态（进程可能未启动）'
+        return out
+    try:
+        age = time.time() - int(st.get('updated_at') or 0)
+    except Exception:
+        age = 10 ** 9
+    if age > 90:
+        out['error'] = f'状态 {int(age)} 秒未更新（进程可能已停止）'
+        return out
+    out['online'] = bool(st.get('online'))
+    out['qq'] = str(st.get('app_id') or out['qq'] or '')
+    out['login'] = {'user_id': str(st.get('bot_id') or out['qq'] or ''),
+                    'nickname': str(st.get('bot_name') or b.get('name') or '')}
+    if not out['online']:
+        out['error'] = st.get('error') or '未连接到 QQ 开放平台网关'
+    return out
+
+
 def _napcat_online(b):
     """查询 NapCat 的**账号在线状态**（容器在跑 ≠ QQ 在线，必须问 NapCat 本身）
+
+    官方机器人实例没有 NapCat：改读 bot 自己写的网关状态文件。
 
     返回 {online: True/False/None, login: {...}/None, error: str}
     online=None 表示探测失败（接口不可用/超时/未安装 requests），前端按"未知"展示。
     """
+    if _is_official(b):
+        return _official_status(b)
     http, token = _napcat_http_info(b)
     out = {'online': None, 'login': None, 'error': ''}
     if not http:
@@ -338,8 +403,10 @@ def _napcat_webui(b):
     """该实例的 NapCat WebUI 地址（来自实例注册文件的 INST_NAPCAT_WEBUI）
 
     约定用**同源相对路径**（如 /yixing/napcat/），由 Nginx 反代到各容器的 6099；
-    未配置则返回空串，前端不显示跳转按钮。
+    未配置则返回空串，前端不显示跳转按钮。官方机器人没有 NapCat，恒为空。
     """
+    if _is_official(b):
+        return ''
     return str(b.get('napcat_webui') or '')
 
 
@@ -381,7 +448,10 @@ def _bot_proc(b):
 def _bot_info(b):
     """Bot 概览数据（页面片段与 /info 接口共用同一份口径）"""
     running, pid, uptime = _bot_proc(b)
-    return {'success': True, 'name': b['name'], 'qq': b['qq'], 'master': b['master'],
+    # 展示用：官方机器人没有 QQ 号，显示 AppID；b['qq'] 仍是实例键（qqbot）
+    app_id = str(b.get('app_id') or '') or _instance_app_id(b.get('dir', ''))
+    display_qq = (app_id or b['qq']) if _is_official(b) else b['qq']
+    return {'success': True, 'name': b['name'], 'qq': display_qq, 'master': b['master'],
             'dir': b['dir'], 'screen': b['screen'], 'running': running,
             'status': 'running' if running else 'stopped', 'pid': pid, 'uptime': uptime}
 
@@ -390,29 +460,66 @@ def _toggles_payload(b, plugin_keys):
     """群组开关矩阵 + 群信息（/plugins 与页面片段 groups 共用）"""
     import utils.plugin_toggle as _pt
     group_info = {}
-    try:
-        import requests as _req
+    canon = {}
+    if _is_official(b):
+        # 官方平台：绑定过的群用 QQ 群号做规范键，未绑定的用 group_openid
         bc = read_json(os.path.join(b['dir'], 'config.json'))
-        nh = bc.get('NAPCAT_HTTP', 'http://127.0.0.1:3000')
-        tk = bc.get('ACCESS_TOKEN', '')
-        gl = _req.get(f'{nh}/get_group_list', params={'access_token': tk}, timeout=5).json()
-        if gl.get('status') == 'ok' and gl.get('data'):
-            for g in gl['data']:
-                gid = str(g.get('group_id', ''))
-                group_info[gid] = {'name': g.get('group_name') or '未知群',
-                                   'avatar': f'https://p.qlogo.cn/gh/{gid}/{gid}/'}
-    except Exception as e:
-        print(f'[API] 获取群列表失败: {e}')
+        aliases = bc.get('QQ_GROUP_ALIASES') or {}
+        if not isinstance(aliases, dict):
+            aliases = {}
+        bind = read_json(os.path.join(b['dir'], 'data', 'qq_bindings.json')) or {}
+        for oid, g in (bind.get('groups') or {}).items():
+            if isinstance(g, dict) and g.get('group_id'):
+                canon[str(oid)] = str(g['group_id'])
+                group_info[str(g['group_id'])] = {
+                    'name': str(g.get('name') or aliases.get(oid) or f"群 {g['group_id']}"),
+                    'avatar': f"https://p.qlogo.cn/gh/{g['group_id']}/{g['group_id']}/"}
+        known = read_json(os.path.join(b['dir'], 'data', 'qqbot_groups.json')) or {}
+        if isinstance(known, dict):
+            for oid, info in known.items():
+                oid = str(oid)
+                key = canon.get(oid, oid)
+                if key in group_info:
+                    continue
+                name = str((info or {}).get('name') or aliases.get(oid) or key)
+                group_info[key] = {'name': name, 'avatar': ''}
+        for gid, name in aliases.items():
+            key = canon.get(str(gid), str(gid))
+            group_info.setdefault(key, {'name': str(name) or key, 'avatar': ''})
+    else:
+        try:
+            import requests as _req
+            bc = read_json(os.path.join(b['dir'], 'config.json'))
+            nh = bc.get('NAPCAT_HTTP', 'http://127.0.0.1:3000')
+            tk = bc.get('ACCESS_TOKEN', '')
+            gl = _req.get(f'{nh}/get_group_list', params={'access_token': tk}, timeout=5).json()
+            if gl.get('status') == 'ok' and gl.get('data'):
+                for g in gl['data']:
+                    gid = str(g.get('group_id', ''))
+                    group_info[gid] = {'name': g.get('group_name') or '未知群',
+                                       'avatar': f'https://p.qlogo.cn/gh/{gid}/{gid}/'}
+        except Exception as e:
+            print(f'[API] 获取群列表失败: {e}')
     tg = _pt.get_toggles_matrix(os.path.join(b['dir'], 'data'), list(plugin_keys))
-    all_groups = sorted(set(tg['groups'] + sorted(group_info.keys())))
+    raw_toggles = tg.get('toggles') or {}
+    if canon:
+        merged = {}
+        for gid, row in raw_toggles.items():
+            cg = canon.get(str(gid), str(gid))
+            merged.setdefault(cg, {}).update(row or {})
+        raw_toggles = merged
+    all_groups = sorted({canon.get(str(g), str(g)) for g in (tg.get('groups') or [])}
+                        | set(group_info) | set(raw_toggles))
     tg['groups'] = all_groups
-    tg['toggles'] = {gid: tg['toggles'].get(gid, {p: False for p in tg['plugins']}) for gid in all_groups}
+    tg['toggles'] = {gid: raw_toggles.get(gid, {p: False for p in tg['plugins']}) for gid in all_groups}
     tg['groupInfo'] = group_info
     tg['_pluginMeta'] = {k: {'name_cn': v['name_cn'], 'name_en': v['name_en']}
                          for k, v in _pt.get_plugin_meta(None, os.path.join(b['dir'], 'plugins')).items()}
     # AI 对话模式（按群）：群里有单独设置就用它，否则回落全局 chat_mode
     pc = read_json(os.path.join(b['dir'], 'data', 'persona_config.json')) or {}
     gmodes = pc.get('group_chat_modes') or {}
+    if canon and isinstance(gmodes, dict):
+        gmodes = {canon.get(str(g), str(g)): v for g, v in gmodes.items()}
     default_mode = (str(pc.get('chat_mode') or 'normal').strip().lower() or 'normal')
     if default_mode not in ('normal', 'pseudo'):
         default_mode = 'normal'
@@ -433,6 +540,53 @@ def refresh_bots():
         BOTS = discovered
 
 
+MODE_LABELS = {'napcat': '普通 QQ 版', 'official': '官方 QQ 版', 'dual': '合并版'}
+
+
+def _mode(b):
+    """实例接入模式：napcat / official / dual（旧实例按 registry + TRANSPORTS 推断）"""
+    m = str((b or {}).get('mode') or '').strip()
+    if m in MODE_LABELS:
+        return m
+    if _is_official(b):
+        return 'official'
+    try:
+        cfg = read_json(os.path.join(b.get('dir', ''), 'config.json')) or {}
+        tr = cfg.get('TRANSPORTS') or []
+        if isinstance(tr, (list, tuple)) and 'official' in [str(x) for x in tr]:
+            return 'dual'
+    except Exception:
+        pass
+    return 'napcat'
+
+
+def _is_dual(b):
+    return _mode(b) == 'dual'
+
+
+def _official_online(b):
+    """官方网关状态（双源/官方实例）：bot 会周期性写 data/qqbot_status.json"""
+    path = os.path.join(b.get('dir', ''), 'data', 'qqbot_status.json')
+    try:
+        d = read_json(path) or {}
+    except Exception:
+        d = {}
+    ts = float(d.get('ts') or d.get('updated_at') or 0)
+    online = bool(d.get('online'))
+    if not ts or time.time() - ts > 180:
+        online = False
+    return {'online': online, 'ts': ts,
+            'name': str(d.get('name') or b.get('name') or ''),
+            'error': str(d.get('error') or '')}
+
+
+def _is_retired(b):
+    try:
+        return bool((read_json(os.path.join(b['dir'], 'config.json')) or {}).get('RETIRED'))
+    except Exception:
+        return False
+
+
 @app.route('/api/bots')
 def api_bots():
     """返回全部实例列表（供门户/面板切换）"""
@@ -445,7 +599,11 @@ def api_bots():
             'qq': b['qq'],
             'dir': b['dir'],
             'screen': b['screen'],
+            'platform': b.get('platform') or 'onebot_v11',
+            'mode': _mode(b),
+            'mode_label': MODE_LABELS.get(_mode(b), _mode(b)),
             'running': running,
+            'retired': _is_retired(b),
             'current': (CURRENT_BOT == n),
         })
     items = [i for i in items if _session_allows_bot(i['num'])]
@@ -491,6 +649,71 @@ def is_qq(text):
     return isinstance(text, str) and text.isdigit() and 5 <= len(text) <= 12
 
 
+def _debug_targets(b):
+    """设置页「调试发送」的候选：群（群号/openid）+ 人（QQ/openid）。
+
+    官方实例的群候选来自绑定表 + qqbot_groups + plugin_toggle；绑定过的群用群号做值
+    （发送桥会自动反查 openid）。NapCat 实例的群号来自 plugin_toggle。
+    """
+    cfg = read_json(os.path.join(b.get('dir', ''), 'config.json'))
+    aliases = cfg.get('QQ_GROUP_ALIASES') or {}
+    if not isinstance(aliases, dict):
+        aliases = {}
+    bind = read_json(os.path.join(b.get('dir', ''), 'data', 'qq_bindings.json')) or {}
+    canon, bound_users = {}, []
+    if isinstance(bind, dict):
+        for oid, g in (bind.get('groups') or {}).items():
+            if isinstance(g, dict) and g.get('group_id'):
+                num = str(g['group_id'])
+                canon[str(oid)] = num
+                aliases.setdefault(num, str(g.get('name') or f"群 {num}"))
+        for oid, u in (bind.get('users') or {}).items():
+            if isinstance(u, dict) and u.get('qq'):
+                qq = str(u['qq'])
+                nick = str(u.get('nickname') or '')
+                bound_users.append({'value': qq, 'label': f"{nick}（{qq}）" if nick else qq})
+
+    known = read_json(os.path.join(b.get('dir', ''), 'data', 'qqbot_groups.json')) or {}
+    if isinstance(known, dict):
+        for gid, info in known.items():
+            gid = str(gid)
+            if gid and gid not in aliases and isinstance(info, dict) and info.get('name'):
+                aliases[gid] = str(info['name'])
+    tg = read_json(os.path.join(b.get('dir', ''), 'data', 'plugin_toggle.json')) or {}
+    gids = set(str(k) for k in aliases)
+    if isinstance(known, dict):
+        gids.update(str(k) for k in known)
+    for k, v in (tg or {}).items():
+        if str(k).startswith('_'):
+            continue
+        if isinstance(v, dict):
+            gids.add(str(k))
+
+    groups, seen = [], set()
+    for g in sorted(gids):
+        value = canon.get(g, g)
+        if value in seen:
+            continue
+        seen.add(value)
+        groups.append({'value': value, 'label': str(aliases.get(value) or aliases.get(g) or value)})
+
+    users, seen_u = [], set()
+    for u in bound_users:
+        if u['value'] not in seen_u:
+            seen_u.add(u['value'])
+            users.append(u)
+    for key in ('MASTER_QQ', 'ADMIN_QQ'):
+        raw = cfg.get(key) or []
+        if not isinstance(raw, (list, tuple, set)):
+            raw = [raw]
+        for u in raw:
+            u = str(u).strip()
+            if u and u not in seen_u:
+                seen_u.add(u)
+                users.append({'value': u, 'label': u})
+    return groups, users
+
+
 def instance_settings(b):
     """读取实例级设置：主人 QQ（config.json 的 MASTER_QQ）+ 管理员 QQ（ADMIN_QQ）
 
@@ -504,14 +727,51 @@ def instance_settings(b):
     legacy_admins = qq_list(wl.get('admins'))
     if not admins and legacy_admins:
         admins = legacy_admins
+    app_id = str(b.get('app_id') or '') or _instance_app_id(b.get('dir', ''))
+    display_id = (app_id or b.get('qq') or '') if _is_official(b) else str(b.get('qq') or '')
+    mode = _mode(b)
+    transports = cfg.get('TRANSPORTS') or (['napcat'] if mode == 'napcat' else ['official'])
+    if isinstance(transports, str):
+        transports = [transports]
+    groups = []
+    try:
+        bind = read_json(os.path.join(b['dir'], 'data', 'qq_bindings.json')) or {}
+        known = read_json(os.path.join(b['dir'], 'data', 'qqbot_groups.json')) or {}
+        seen = set()
+        for oid, g in ((bind.get('groups') or {}) if isinstance(bind, dict) else {}).items():
+            if not isinstance(g, dict):
+                continue
+            gnum = str(g.get('group_id') or '')
+            item = {'openid': str(oid), 'group_id': gnum,
+                    'name': str(g.get('name') or (known.get(gnum) or {}).get('name') or '')}
+            groups.append(item)
+            seen.add(gnum or str(oid))
+        for gid, info in (known if isinstance(known, dict) else {}).items():
+            gid = str(gid)
+            if gid and gid not in seen and isinstance(info, dict):
+                groups.append({'openid': str(info.get('openid') or ''), 'group_id': gid,
+                               'name': str(info.get('name') or '')})
+    except Exception:
+        groups = []
     return {
         'master': qq_list(cfg.get('MASTER_QQ')),
         'admins': admins,
         'admins_legacy': bool(legacy_admins and not cfg.get('ADMIN_QQ')),
-        'bot_qq': str(b.get('qq') or ''),
-        'bot_name': b.get('name') or '',
+        'bot_qq': display_id,
+        'bot_name': b.get('name') or '', 
         'has_wordlib_config': os.path.exists(wl_path),
         'has_wordlib_plugin': os.path.exists(os.path.join(b['dir'], 'plugins', 'wordlib.py')),
+        'mode': mode,
+        'mode_label': MODE_LABELS.get(mode, mode),
+        'transports': [str(x) for x in transports],
+        'official': {
+            'app_id': app_id,
+            'has_secret': bool(str(cfg.get('QQ_APP_SECRET') or '').strip()),
+            'active_groups': [str(x) for x in (cfg.get('QQ_ACTIVE_GROUPS') or [])],
+            'primary_groups': [str(x) for x in (cfg.get('PRIMARY_GROUPS') or [])],
+            'require_binding': bool(cfg.get('QQ_REQUIRE_BINDING', True)),
+        },
+        'groups': groups,
     }
 
 # ====== 插件配置声明（schema）======
@@ -674,7 +934,7 @@ def portal_login():
     pwd = data.get('password', '').strip()
 
     # 限流检查
-    client_ip = request.remote_addr or '127.0.0.1'
+    client_ip = _client_ip()
     allowed, wait = _check_login_rate_limit(client_ip)
     if not allowed:
         return jsonify({'success': False, 'message': f'登录尝试过于频繁，请 {wait} 秒后重试'}), 429
@@ -711,7 +971,7 @@ def panel_token_login():
     45 秒有效、只能用一次；实例白名单来自令牌（按 MASTER_QQ/ADMIN_QQ 算好）。"""
     if (request.headers.get('X-Requested-With') or '') != 'XMLHttpRequest':
         return jsonify({'ok': False, 'message': '请求来源无效'}), 403
-    client_ip = request.remote_addr or '127.0.0.1'
+    client_ip = _client_ip()
     allowed, wait = _check_login_rate_limit(client_ip)
     if not allowed:
         return jsonify({'ok': False, 'message': f'尝试过于频繁，请 {wait} 秒后重试'}), 429
@@ -767,19 +1027,24 @@ def api_status():
                      'pid': pid, 'uptime': uptime}
     return jsonify({'success': True, 'bot1': result.get(1), 'bot2': result.get(2)})
 
-@app.route('/api/bot/<int:n>/info')
+@app.route('/api/bot/<n>/info')
 @login_required
 def bot_info(n):
     if n not in BOTS: return jsonify({'error': '无效编号'}), 404
     b = BOTS[n]
     running, pid, uptime = _bot_proc(b)
-    return jsonify({'success': True, 'name': b['name'], 'qq': b['qq'], 'master': b['master'],
+    info = _bot_info(b)
+    return jsonify({'success': True, 'name': b['name'], 'qq': info['qq'], 'master': b['master'],
+                    'app_id': b.get('app_id') or '',
                     'dir': b['dir'], 'screen': b['screen'], 'running': running,
                     'status': 'running' if running else 'stopped',
                     'napcat_port': b['napcat_port'], 'pid': pid, 'uptime': uptime,
+                    'platform': b.get('platform') or 'onebot_v11',
+                    'mode': _mode(b),
+                    'mode_label': MODE_LABELS.get(_mode(b), _mode(b)),
                     'container': _container_for(n)})
 
-@app.route('/api/bot/<int:num>/settings', methods=['GET', 'POST'])
+@app.route('/api/bot/<num>/settings', methods=['GET', 'POST'])
 @login_required
 def bot_settings(num):
     """实例级设置：主人 QQ（config.json）+ 管理员 QQ（词库插件 admins）
@@ -795,13 +1060,23 @@ def bot_settings(num):
     data = request.get_json(silent=True) or {}
     master = qq_list(data.get('master'))
     admins = qq_list(data.get('admins'))
+    official = _is_official(b)
+    mode = _mode(b)
+    secret = str(data.get('official_secret') or '').strip()
+    active_groups = qq_list(data.get('active_groups')) if 'active_groups' in data else None
+    def _valid_id(v):
+        if official:
+            # 官方机器人是 openid（字母数字下划线短横），不是 QQ 号
+            return bool(re.match(r'^[0-9A-Za-z_-]{5,64}$', str(v or '')))
+        return is_qq(v)
     errors = {}
     if not master:
-        errors['master'] = '至少填一个主人 QQ'
+        errors['master'] = '至少填一个主人 ID' if official else '至少填一个主人 QQ'
     for field, values in (('master', master), ('admins', admins)):
-        bad = [v for v in values if not is_qq(v)]
+        bad = [v for v in values if not _valid_id(v)]
         if bad:
-            errors[field] = '不是合法 QQ 号：' + '、'.join(bad[:3]) + ('…' if len(bad) > 3 else '')
+            label = '不是合法 openid' if official else '不是合法 QQ 号'
+            errors[field] = label + '：' + '、'.join(bad[:3]) + ('…' if len(bad) > 3 else '')
     if errors:
         # 精确到字段的错误：前端可直接标红，且**一个字节都不写**
         return jsonify({'ok': False, 'error': '校验未通过', 'field_errors': errors}), 400
@@ -810,10 +1085,22 @@ def bot_settings(num):
     cfg = read_json(cfg_path)
     if not cfg:
         return jsonify({'ok': False, 'error': f'实例缺少 config.json：{cfg_path}'}), 400
+    if secret and not re.match(r'^[0-9A-Za-z_\-+.=]{16,128}$', secret):
+        errors['official_secret'] = 'AppSecret 格式不对（应为字母数字，长度 16~128）'
+        if errors:
+            return jsonify({'ok': False, 'error': '校验未通过', 'field_errors': errors}), 400
     try:
         # 存整数：与 MASTER_QQ 一致（各插件判权时统一 str() 比较，两种都吃）
-        cfg['MASTER_QQ'] = [int(x) for x in master]
-        cfg['ADMIN_QQ'] = [int(x) for x in admins]     # 管理员 = 全插件通用，写在实例 config.json
+        if official:
+            cfg['MASTER_QQ'] = list(master)     # openid 必须原样保存（不能转 int）
+            cfg['ADMIN_QQ'] = list(admins)
+        else:
+            cfg['MASTER_QQ'] = [int(x) for x in master]
+            cfg['ADMIN_QQ'] = [int(x) for x in admins]     # 管理员 = 全插件通用，写在实例 config.json
+        if secret:
+            cfg['QQ_APP_SECRET'] = secret      # 只写不回显
+        if active_groups is not None and mode in ('official', 'dual'):
+            cfg['QQ_ACTIVE_GROUPS'] = [str(x) for x in active_groups]
         write_json(cfg_path, cfg)
         b['master'] = '、'.join(master)       # 面板 /info、仪表盘立即显示新值
 
@@ -832,7 +1119,156 @@ def bot_settings(num):
     return jsonify({'ok': True, 'msg': note, 'data': instance_settings(b)})
 
 
-@app.route('/api/bot/<int:n>/log')
+@app.route('/api/bot/<n>/debug-send', methods=['POST'])
+@login_required
+def debug_send(n):
+    """设置页「调试发送」：让 bot 主动发一条私聊/群聊消息。
+
+    - NapCat 实例：直接调它的 HTTP API（send_private_msg / send_group_msg）
+    - 官方机器人实例：走 bot 自己监听的 Unix socket（data/control.sock），
+      这样发送会复用被动回复上下文、官方鉴权与错误处理，面板不需要存 AppSecret
+    """
+    if n not in BOTS:
+        return jsonify({'ok': False, 'error': '无效编号'}), 404
+    b = BOTS[n]
+    data = request.get_json(silent=True) or {}
+    mode = str(data.get('mode') or '').strip()
+    target = str(data.get('target') or '').strip()
+    text = str(data.get('text') or '')
+    channel = str(data.get('channel') or 'auto').strip()
+    if mode not in ('group', 'private'):
+        return jsonify({'ok': False, 'error': 'mode 只能是 group / private'}), 400
+    if not target:
+        return jsonify({'ok': False, 'error': '请填写目标（群号/group_openid 或 QQ 号/openid）'}), 400
+    if not text.strip():
+        return jsonify({'ok': False, 'error': '发送内容不能为空'}), 400
+    if channel not in ('auto', 'napcat', 'official'):
+        return jsonify({'ok': False, 'error': 'channel 只能是 auto / napcat / official'}), 400
+    inst_mode = _mode(b)
+    cfg_now = read_json(os.path.join(b['dir'], 'config.json')) or {}
+    has_official = inst_mode == 'official' or bool(str(cfg_now.get('QQ_APP_ID') or '').strip())
+    if channel == 'auto':
+        channel = 'official' if (inst_mode == 'official' or (inst_mode == 'dual' and has_official)) else 'napcat'
+    if channel == 'official' and not has_official:
+        return jsonify({'ok': False, 'error': '这个实例没有配置官方机器人凭据，不能走官方通道'}), 400
+
+    if channel == 'official':
+        cfg = read_json(os.path.join(b['dir'], 'config.json'))
+        sock_path = str(cfg.get('QQ_CONTROL_SOCKET') or
+                        os.path.join(b['dir'], 'data', 'control.sock'))
+        try:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(30)
+            sock.connect(sock_path)
+            sock.sendall((json.dumps({'action': 'send', 'mode': mode, 'target': target,
+                                      'text': text}, ensure_ascii=False) + '\n').encode('utf-8'))
+            buf = b''
+            while b'\n' not in buf and len(buf) < 65536:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+            sock.close()
+            resp = json.loads(buf.decode('utf-8', 'replace').strip() or '{}')
+            return jsonify(resp)
+        except (FileNotFoundError, ConnectionRefusedError):
+            return jsonify({'ok': False,
+                            'error': '官方机器人进程未运行，或调试通道还没就绪（data/control.sock 不存在）'})
+        except socket.timeout:
+            return jsonify({'ok': False, 'error': '调试通道超时（bot 没在 30 秒内返回）'})
+        except Exception as e:
+            return jsonify({'ok': False, 'error': f'{type(e).__name__}: {e}'})
+
+    # ---- NapCat / OneBot v11 ----
+    if not target.isdigit():
+        return jsonify({'ok': False, 'error': 'NapCat 实例的目标必须是纯数字 QQ 号/群号'}), 400
+    http, token = _napcat_http_info(b)
+    action = 'send_group_msg' if mode == 'group' else 'send_private_msg'
+    payload = {'group_id': int(target)} if mode == 'group' else {'user_id': int(target)}
+    payload['message'] = text
+    try:
+        import requests
+        r = requests.post(f"{http}/{action}", params={'access_token': token} if token else None,
+                          json=payload, timeout=15)
+        try:
+            j = r.json()
+        except Exception:
+            j = {}
+        if j.get('status') == 'ok':
+            return jsonify({'ok': True, 'message_id': str((j.get('data') or {}).get('message_id') or ''),
+                            'mode': mode, 'target': target})
+        msg = j.get('message') or j.get('wording') or f'HTTP {r.status_code}'
+        return jsonify({'ok': False, 'error': str(msg)[:300]})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': f'{type(e).__name__}: {e}'})
+
+
+_LOG_COUNT = {}   # path -> [已统计到的字节数, 行数]（增量统计，避免每次全量 readlines）
+
+
+def _tail_lines(path, n_lines, block=64 * 1024):
+    """从文件尾部倒着读，只取最后 n_lines 行。
+
+    老实现每次 readlines() 整个 runtime.log（47 万行 ≈ 30MB），面板 5 秒自动刷新
+    一次就是持续 30MB 读取。改成按块从尾部 seek。
+    """
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return []
+    if size <= 0:
+        return []
+    with open(path, 'rb') as f:
+        data = b''
+        pos = size
+        while pos > 0 and data.count(b'\n') <= n_lines:
+            step = min(block, pos)
+            pos -= step
+            f.seek(pos)
+            data = f.read(step) + data
+        lines = data.split(b'\n')
+        if lines and lines[-1] == b'':
+            lines.pop()
+        if pos > 0 and lines:
+            lines = lines[1:]          # 第一行可能是被截断的半行
+        return [x.decode('utf-8', 'replace') for x in lines[-n_lines:]]
+
+
+def _count_lines(path):
+    """文件行数（增量：只在文件增长时数新增部分）。"""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return 0
+    cur = _LOG_COUNT.get(path)
+    if cur and size >= cur[0]:
+        cnt = cur[1]
+        try:
+            with open(path, 'rb') as f:
+                f.seek(cur[0])
+                while True:
+                    chunk = f.read(1 << 20)
+                    if not chunk:
+                        break
+                    cnt += chunk.count(b'\n')
+        except OSError:
+            return cnt
+    else:
+        cnt = 0
+        try:
+            with open(path, 'rb') as f:
+                while True:
+                    chunk = f.read(1 << 20)
+                    if not chunk:
+                        break
+                    cnt += chunk.count(b'\n')
+        except OSError:
+            return 0
+    _LOG_COUNT[path] = [size, cnt]
+    return cnt
+
+
+@app.route('/api/bot/<n>/log')
 @login_required
 def bot_log(n):
     if n not in BOTS: return jsonify({'error': '无效编号'}), 404
@@ -847,15 +1283,17 @@ def bot_log(n):
         n_lines = 100
     n_lines = min(max(n_lines, 20), 1000)
     if os.path.exists(log_file):
-        with open(log_file, 'r', encoding='utf-8', errors='replace') as f:
-            all_lines = f.readlines()
-            return jsonify({'log': ''.join(all_lines[-n_lines:]), 'total': len(all_lines)})
+        lines = _tail_lines(log_file, n_lines)
+        return jsonify({'log': '\n'.join(lines), 'total': _count_lines(log_file)})
     return jsonify({'log': '暂无日志', 'total': 0})
 
-@app.route('/api/bot/<int:n>/napcat-log')
+@app.route('/api/bot/<n>/napcat-log')
 @login_required
 def bot_napcat_log(n):
     if n not in BOTS: return jsonify({'error': '无效编号'}), 404
+    if _is_official(BOTS[n]):
+        return jsonify({'log': '该实例使用 QQ 开放平台官方机器人接入，没有 NapCat 容器日志。\n'
+                               '请看「运行日志」页（runtime.log）。'})
     container = _container_for(n)
     try:
         try:
@@ -868,7 +1306,7 @@ def bot_napcat_log(n):
     except Exception as e:
         return jsonify({'log': '获取失败: ' + str(e)})
 
-@app.route('/api/bot/<int:n>/napcat-status')
+@app.route('/api/bot/<n>/napcat-status')
 @login_required
 def napcat_status(n):
     """NapCat 状态 = **账号在线状态**（不再检测容器状态）
@@ -883,14 +1321,18 @@ def napcat_status(n):
     return jsonify({'online': info.get('online'),
                     'login': info.get('login'),
                     'error': info.get('error') or '',
-                    'qq': b.get('qq'),
+                    'qq': info.get('qq') or b.get('qq'),
                     'name': b.get('name'),
+                    'platform': b.get('platform') or 'onebot_v11',
                     'webui': _napcat_webui(b)})
 
-@app.route('/api/bot/<int:n>/napcat-qr')
+@app.route('/api/bot/<n>/napcat-qr')
 @login_required
 def napcat_qr(n):
     if n not in BOTS: return jsonify({'error': '无效编号'}), 404
+    if _is_official(BOTS[n]):
+        return jsonify({'qr': None,
+                        'error': '官方机器人没有登录二维码：在 q.qq.com 后台配置沙箱/正式环境并用 QQ 添加机器人到群。'})
     container = _container_for(n)
     try:
         r = subprocess.run("docker exec " + container + " cat /app/napcat/cache/qrcode.png 2>/dev/null", shell=True, capture_output=True, timeout=10)
@@ -903,7 +1345,7 @@ def napcat_qr(n):
         return jsonify({'qr': None, 'error': str(e)})
 
 
-@app.route('/api/bot/<int:n>/napcat-restart', methods=['POST'])
+@app.route('/api/bot/<n>/napcat-restart', methods=['POST'])
 @login_required
 def napcat_restart(n):
     """重启 NapCat 容器（账号离线时的恢复手段）
@@ -914,6 +1356,10 @@ def napcat_restart(n):
     """
     if n not in BOTS: return jsonify({'error': '无效编号'}), 404
     b = BOTS[n]
+    if _is_official(b):
+        return jsonify({'success': False,
+                        'message': '官方机器人没有 NapCat 可重启；请在「运行管理」重启 Bot 进程，'
+                                   '并检查 q.qq.com 的 AppID/AppSecret 与机器人状态。'})
     container = _container_for(n)
     try:
         r = subprocess.run("docker restart " + container, shell=True,
@@ -932,7 +1378,7 @@ def napcat_restart(n):
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
-@app.route('/api/bot/<int:n>/<action>', methods=['POST'])
+@app.route('/api/bot/<n>/<action>', methods=['POST'])
 @login_required
 def bot_action(n, action):
     """Bot 启停/重启：直接用 screen 操作（BOTS 编号为动态 QQ 号，
@@ -941,6 +1387,10 @@ def bot_action(n, action):
     b = BOTS[n]
     if action not in ('stop', 'start', 'restart'):
         return jsonify({'error': '未知操作'}), 400
+    if action in ('start', 'restart') and _is_retired(b):
+        return jsonify({'success': False,
+                        'message': f"{b['name']} 已合并停用（RETIRED），不能启动；"
+                                   "回退请用该实例的 main_legacy.py"})
     # 若该实例已交给 systemd 托管（mybot-bot-<QQ>.service），必须用 systemctl 操作：
     # 否则 screen 方式会再起一个重复实例（同一账号双开，消息会重复回复）
     unit = _systemd_unit_for(b)
@@ -1079,7 +1529,7 @@ DEFAULT_SETTING_LABELS = {
 }
 
 
-@app.route('/api/bot/<int:num>/plugins')
+@app.route('/api/bot/<num>/plugins')
 @login_required
 def get_plugins(num):
     if num not in BOTS: return jsonify({'error': '无效编号'}), 404
@@ -1139,7 +1589,7 @@ def _notify_bot_reload(qq):
         print(f"[API] 通知 bot 重载失败: {e}")
 
 
-@app.route('/api/bot/<int:num>/plugins/<pkey>/schema')
+@app.route('/api/bot/<num>/plugins/<pkey>/schema')
 @login_required
 def get_plugin_schema(num, pkey):
     """插件可配置项声明（面板据此渲染表单）。
@@ -1211,17 +1661,77 @@ def _normalize_model_rows(merged):
     return merged
 
 
+def _store_db_path(b):
+    """消息库文件路径：实例 config.json 的 STORE.path（相对实例目录）"""
+    try:
+        cfg = read_json(os.path.join(b['dir'], 'config.json')) or {}
+        rel = (cfg.get('STORE') or {}).get('path') or 'data/msgstore.db'
+        return rel if os.path.isabs(rel) else os.path.join(b['dir'], rel)
+    except Exception:
+        return os.path.join(b['dir'], 'data/msgstore.db')
+
+
+def _store_overview(b):
+    """消息库概览（只读）。路径跟随实例 config.json 的 STORE.path。"""
+    try:
+        from core.store import read_overview
+        return read_overview(_store_db_path(b), limit=30)
+    except Exception as e:
+        return {'enabled': False, 'path': '', 'size': 0, 'counts': {},
+                'schema': [], 'messages': [], 'sends': [],
+                'error': f'{type(e).__name__}: {e}'}
+
+
+def _official_group_ids(b):
+    """官方机器人已绑定的群号集合（group_membership 事件 + qq_bindings 绑定表）。"""
+    ids = set()
+    try:
+        gs = read_json(os.path.join(b['dir'], 'data', 'group_membership.json')) or {}
+        for k, v in (gs.get('official') or {}).items():
+            if (v or {}).get('in'):
+                ids.add(str(k))
+    except Exception:
+        pass
+    try:
+        bind = read_json(os.path.join(b['dir'], 'data', 'qq_bindings.json')) or {}
+        for _oid, g in (bind.get('groups') or {}).items():
+            gid = str((g or {}).get('group_id') or '')
+            if gid:
+                ids.add(gid)
+    except Exception:
+        pass
+    return ids
+
+
 def _page_ctx(b, num, page):
     """页面片段需要的上下文；只取该页真正要用的东西（少一次请求就快一点）"""
     pd = os.path.join(b['dir'], 'plugins')
     dd = os.path.join(b['dir'], 'data')
     import utils.plugin_toggle as _pt
     avail = list(_pt.get_available_plugins(pd))
-    ctx = {'bot_num': num, 'bot': {k: v for k, v in b.items() if k != 'dir'}}
+    _m = _mode(b)
+    ctx = {'bot_num': num, 'bot': {k: v for k, v in b.items() if k != 'dir'},
+           'official': _is_official(b), 'retired': _is_retired(b),
+           'mode': _m, 'mode_label': MODE_LABELS.get(_m, _m)}
     if page in ('dashboard', 'manage'):
         ctx['info'] = _bot_info(b)
         ctx['napcat'] = _napcat_online(b)
         ctx['napcat']['webui'] = _napcat_webui(b)
+        ctx['napcat']['platform'] = b.get('platform') or 'onebot_v11'
+        ctx['napcat']['app_id'] = b.get('app_id') or ''
+        ctx['official'] = _is_official(b)
+        ctx['official_status'] = _official_online(b)
+    if page == 'settings':
+        ctx['official'] = _is_official(b)
+    if page == 'store':
+        ctx['store'] = _store_overview(b)
+        # 群名映射（消息库里只有 qq:<群号>，名字得从 NapCat 群列表拿）
+        try:
+            _tg = _toggles_payload(b, [k for k, _ in avail])
+            ctx['group_names'] = {str(g): str((v or {}).get('name') or '')
+                                  for g, v in (_tg.get('groupInfo') or {}).items()}
+        except Exception:
+            ctx['group_names'] = {}
     if page == 'dashboard':
         ctx['plugins'] = [{'key': k, 'name_cn': m.get('name_cn'), 'name_en': m.get('name_en'),
                            'declared': bool(_read_declared_schema(_plugin_source_path(pd, m))[0])}
@@ -1230,12 +1740,30 @@ def _page_ctx(b, num, page):
         ctx['group_count'] = len(tg.get('groups') or [])
     if page == 'groups':
         ctx['toggles'] = _toggles_payload(b, [k for k, _ in avail])
+        ctx['official_groups'] = _official_group_ids(b)
+        try:
+            ctx['channel_modes'] = (read_json(os.path.join(b['dir'], 'config.json')) or {}).get('GROUP_CHANNEL_MODE') or {}
+        except Exception:
+            ctx['channel_modes'] = {}
     if page == 'group':
         # 单群详情：只把这个群的数据喂给页面（提交时也只提交这一个群，后端是按群合并的）
         gid = str(request.args.get('group') or '').strip()
         tg = _toggles_payload(b, [k for k, _ in avail])
         ctx['group_id'] = gid
         ctx['group_info'] = (tg.get('groupInfo') or {}).get(gid) or {}
+        off = _official_group_ids(b)
+        napcat_in = bool((tg.get('groupInfo') or {}).get(gid))
+        official_in = gid in off
+        ctx['napcat_in'] = napcat_in
+        ctx['official_in'] = official_in
+        ctx['channel_state'] = ('dual' if (napcat_in and official_in)
+                                else ('official_only' if official_in
+                                      else ('napcat_only' if napcat_in else 'none')))
+        try:
+            cm = (read_json(os.path.join(b['dir'], 'config.json')) or {}).get('GROUP_CHANNEL_MODE') or {}
+            ctx['channel_mode'] = str(cm.get(gid) or 'auto')
+        except Exception:
+            ctx['channel_mode'] = 'auto' 
         ctx['toggles'] = {
             'groups': [gid] if gid else [],
             'plugins': tg.get('plugins') or [],
@@ -1257,10 +1785,108 @@ def _page_ctx(b, num, page):
         ctx['master_qq'] = st['master']
         ctx['admins'] = st['admins']
         ctx['settings_meta'] = st
+        ctx['debug_groups'], ctx['debug_users'] = _debug_targets(b)
     return ctx
 
 
-@app.route('/api/bot/<int:num>/ui/page/<page>')
+@app.route('/api/bot/<num>/store')
+@login_required
+def api_store(num):
+    """消息库/发送审计（只读 JSON，面板「消息库」页与排错用）。"""
+    if num not in BOTS:
+        return jsonify({'error': '无效编号'}), 404
+    return jsonify(_store_overview(BOTS[num]))
+
+
+@app.route('/api/bot/<n>/channel-mode', methods=['GET', 'POST'])
+@login_required
+def channel_mode(n):
+    """每群独立的通道管控：GROUP_CHANNEL_MODE = {群号: auto|official_only|napcat_only|dual}。"""
+    if n not in BOTS:
+        return jsonify({'error': '无效编号'}), 404
+    b = BOTS[n]
+    cfg_path = os.path.join(b['dir'], 'config.json')
+    if request.method == 'GET':
+        try:
+            modes = (read_json(cfg_path) or {}).get('GROUP_CHANNEL_MODE') or {}
+            return jsonify({'ok': True, 'data': modes})
+        except Exception as e:
+            return jsonify({'ok': False, 'error': f'{type(e).__name__}: {e}'})
+    data = request.get_json() or {}
+    gid = str(data.get('group_id') or '').strip()
+    mode = str(data.get('mode') or 'auto').strip().lower()
+    if not gid:
+        return jsonify({'ok': False, 'error': '缺少 group_id'})
+    if mode not in ('auto', 'official_only', 'napcat_only', 'dual'):
+        return jsonify({'ok': False, 'error': 'mode 只能是 auto/official_only/napcat_only/dual'})
+    try:
+        cfg = read_json(cfg_path) or {}
+        modes = dict(cfg.get('GROUP_CHANNEL_MODE') or {})
+        if mode == 'auto':
+            modes.pop(gid, None)
+        else:
+            modes[gid] = mode
+        cfg['GROUP_CHANNEL_MODE'] = modes
+        tmp = cfg_path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, cfg_path)
+        try:
+            os.chmod(cfg_path, 0o600)
+        except Exception:
+            pass
+        return jsonify({'ok': True, 'mode': mode})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': f'{type(e).__name__}: {e}'})
+
+
+@app.route('/api/bot/<n>/store/messages')
+@login_required
+def store_messages(n):
+    """消息库：按时间倒序游标分页（面板「加载更多」用）。"""
+    if n not in BOTS: return jsonify({'error': '无效编号'}), 404
+    try:
+        limit = min(max(int(request.args.get('limit', 50)), 1), 200)
+    except (TypeError, ValueError):
+        limit = 50
+    try:
+        before = int(request.args.get('before') or 0)
+    except (TypeError, ValueError):
+        before = 0
+    try:
+        from core.store import read_messages
+        data = read_messages(_store_db_path(BOTS[n]), before=before, limit=limit,
+                             sid=(request.args.get('sid') or '').strip(),
+                             kind=(request.args.get('kind') or '').strip(),
+                             q=(request.args.get('q') or '').strip())
+        return jsonify({'ok': True, 'data': data})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': f'{type(e).__name__}: {e}'})
+
+
+@app.route('/api/bot/<n>/store/sends')
+@login_required
+def store_sends(n):
+    """消息库：投递记录分页（可按状态筛）。"""
+    if n not in BOTS: return jsonify({'error': '无效编号'}), 404
+    try:
+        limit = min(max(int(request.args.get('limit', 50)), 1), 200)
+    except (TypeError, ValueError):
+        limit = 50
+    try:
+        before = int(request.args.get('before') or 0)
+    except (TypeError, ValueError):
+        before = 0
+    try:
+        from core.store import read_sends
+        data = read_sends(_store_db_path(BOTS[n]), before=before, limit=limit,
+                          status=(request.args.get('status') or '').strip())
+        return jsonify({'ok': True, 'data': data})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': f'{type(e).__name__}: {e}'})
+
+
+@app.route('/api/bot/<num>/ui/page/<page>')
 @login_required
 def ui_page(num, page):
     """页面内容片段。
@@ -1274,7 +1900,7 @@ def ui_page(num, page):
     return jsonify({'ok': True, 'data': _ui.render_page(page, _page_ctx(BOTS[num], num, page))})
 
 
-@app.route('/api/bot/<int:num>/ui/status')
+@app.route('/api/bot/<num>/ui/status')
 @login_required
 def ui_status(num):
     """轮询用的状态片段（Bot / NapCat 状态区）：标记只在后端维护一份，前端不拼 HTML"""
@@ -1301,7 +1927,7 @@ def ui_status(num):
     }})
 
 
-@app.route('/api/bot/<int:num>/config', methods=['POST'])
+@app.route('/api/bot/<num>/config', methods=['POST'])
 @login_required
 def save_config(num):
     if num not in BOTS: return jsonify({'error': '无效编号'}), 404
@@ -1347,7 +1973,7 @@ def save_config(num):
                     'msg': '配置已保存并生效'})
 
 
-@app.route('/api/bot/<int:num>/model-test', methods=['POST'])
+@app.route('/api/bot/<num>/model-test', methods=['POST'])
 @login_required
 def model_test(num):
     """测试一条模型记录是否可用（面板「模型管理」行尾的「测试」按钮）。
@@ -1422,7 +2048,7 @@ def model_test(num):
         return jsonify({'ok': False, 'data': {'error': str(e)[:200]}})
 
 
-@app.route('/api/bot/<int:num>/group-toggles', methods=['POST'])
+@app.route('/api/bot/<num>/group-toggles', methods=['POST'])
 @login_required
 def save_group_toggles(num):
     """批量保存群组开关"""
@@ -1473,13 +2099,13 @@ def save_group_toggles(num):
         msg = '未保存模式：该群的「AI 对话」未开启，请先开启插件再切模式'
     return jsonify({'ok': True, 'msg': msg})
 
-@app.route('/api/bot/<int:num>/restart', methods=['POST'])
+@app.route('/api/bot/<num>/restart', methods=['POST'])
 @login_required
 def restart_bot(num):
     """重启 Bot（复用 bot_action 的 screen 逻辑，支持动态实例编号）"""
     return bot_action(num, 'restart')
 
-@app.route('/api/bot/<int:num>/status')
+@app.route('/api/bot/<num>/status')
 @login_required
 def get_status(num):
     if num not in BOTS: return jsonify({'error': '无效编号'}), 404
@@ -1488,7 +2114,7 @@ def get_status(num):
     return jsonify({'running': running, 'status': 'running' if running else 'stopped',
                     'pid': pid, 'uptime': uptime})
 
-@app.route('/api/bot/<int:n>/screen-log')
+@app.route('/api/bot/<num>/screen-log')
 @login_required
 def bot_screen_log(n):
     if n not in BOTS: return jsonify({'error': '无效编号'}), 404
@@ -1563,7 +2189,8 @@ if __name__ == '__main__':
             CURRENT_BOT = matched[0]
             BOTS = {CURRENT_BOT: dict(BOTS[CURRENT_BOT])}
         else:
-            CURRENT_BOT = max(BOTS.keys(), default=0) + 1
+            _nums = [int(k) for k in BOTS if str(k).isdigit()]
+            CURRENT_BOT = str(max(_nums) + 1) if _nums else '1'
             BOTS = {CURRENT_BOT: only}
     else:
         # 默认模式：选中第一个在线实例（或第一个实例）
@@ -1572,6 +2199,6 @@ if __name__ == '__main__':
                 CURRENT_BOT = n
                 break
         else:
-            CURRENT_BOT = min(BOTS.keys()) if BOTS else None
+            CURRENT_BOT = list(BOTS)[0] if BOTS else None
 
     app.run(host=_args.host, port=_args.port, debug=False)

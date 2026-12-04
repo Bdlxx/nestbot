@@ -278,6 +278,39 @@ function fieldHtml(f) {
 }
 
 /* 渲染整张表单：按 group 分段，advanced 折叠；没有可配置项时给出下一步 */
+/* 分组折叠：默认收起的分组名（点击标题展开；展开状态记在 localStorage） */
+var DEFAULT_COLLAPSED_GROUPS = ['模型管理'];
+
+function groupCollapsedByDefault(name) {
+  return DEFAULT_COLLAPSED_GROUPS.indexOf(name) >= 0;
+}
+
+function groupStateKey(name) { return 'cfgrp:' + name; }
+
+function groupOpen(name) {
+  try {
+    var v = global.localStorage && localStorage.getItem(groupStateKey(name));
+    if (v === '1') return true;
+    if (v === '0') return false;
+  } catch (e) {}
+  return !groupCollapsedByDefault(name);
+}
+
+function bindGroupToggles(box) {
+  Array.prototype.forEach.call(box.querySelectorAll('.cf-grp-h'), function (btn) {
+    btn.addEventListener('click', function () {
+      var wrap = btn.closest('.cf-grp');
+      var body = wrap && wrap.querySelector('.cf-grp-b');
+      if (!body) return;
+      var collapsed = body.classList.toggle('is-collapsed');
+      btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      try {
+        localStorage.setItem(groupStateKey(btn.getAttribute('data-grp-h')), collapsed ? '0' : '1');
+      } catch (e) {}
+    });
+  });
+}
+
 function renderForm(box, payload, opts) {
   opts = opts || {};
   var fields = (payload && payload.fields) || [];
@@ -290,14 +323,25 @@ function renderForm(box, payload, opts) {
      老实现是"遇到第一个 advanced 就开 details 并一直撑到结尾"，
      结果第一个高级字段之后的所有常规字段都被藏进去了（AI 对话当时默认只剩 1 项可见）。 */
   syncValues(payload);
-  var html = '', lastGroup = null, adv = [];
+  var html = '', lastGroup = null, adv = [], openGroup = false;
   for (var i = 0; i < fields.length; i++) {
     var f = fields[i];
     if (f.advanced) { adv.push(f); continue; }
     var g = f.group || '';
-    if (g && g !== lastGroup) { html += '<div class="cf-group">' + esc(g) + '</div>'; lastGroup = g; }
+    if (g && g !== lastGroup) {
+      if (openGroup) html += '</div></div>';
+      var _open = groupOpen(g);
+      html += '<div class="cf-grp" data-grp="' + esc(g) + '">'
+            + '<button type="button" class="cf-group cf-grp-h" data-grp-h="' + esc(g) + '"'
+            + ' aria-expanded="' + (_open ? 'true' : 'false') + '">' + esc(g)
+            + '<span class="cf-grp-arrow" aria-hidden="true"></span></button>'
+            + '<div class="cf-grp-b' + (_open ? '' : ' is-collapsed') + '">';
+      openGroup = true;
+      lastGroup = g;
+    }
     html += fieldHtml(f);
   }
+  if (openGroup) html += '</div></div>';
   if (adv.length) {
     html += '<details class="cf-advanced"><summary>高级选项（' + adv.length + ' 项）</summary>';
     var lastAdvGroup = null;
@@ -309,9 +353,151 @@ function renderForm(box, payload, opts) {
     }
     html += '</details>';
   }
-  box.innerHTML = html;
+  /* 字段装进 .cf-grid（两列网格）；分区条留在网格外，才能吸顶 */
+  box.innerHTML = '<div class="cf-grid">' + html + '</div>';
   bindObjTemplates(box, fields);
   bindLive(box);
+  bindGroupToggles(box);
+  /* 布局辅助（2026-11-30）：字段快照 + 分区条（锚点 / 搜索 / 只看已改 / 已改计数） */
+  Array.prototype.forEach.call(box.querySelectorAll('.cf-field'), snapshotField);
+  buildBar(box);
+  bindBar(box);
+}
+
+/* ---------------------------------------------------------------- 布局辅助
+   分区条与筛选只操作"已渲染好的 DOM"，不参与字段渲染，
+   所以加插件、加字段类型都不用改这里。                              */
+function controlsSig(f) {
+  return Array.prototype.map.call(f.querySelectorAll('input,select,textarea'), function (el) {
+    return el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value;
+  }).join('\u0001');
+}
+function snapshotField(f) { f._orig = controlsSig(f); }
+/* 是否与渲染时不同：改回原值就不算"已改" */
+function fieldDirty(f) { return controlsSig(f) !== (f._orig || ''); }
+function fieldSearchText(f) {
+  if (f._searchText != null) return f._searchText;
+  var parts = [f.getAttribute('data-field') || ''];
+  Array.prototype.forEach.call(f.querySelectorAll('.cf-label,.cf-help'), function (n) {
+    parts.push(n.textContent || '');
+  });
+  f._searchText = parts.join(' ').toLowerCase();
+  return f._searchText;
+}
+function visibleFieldCount(box) {
+  var n = 0;
+  Array.prototype.forEach.call(box.querySelectorAll('.cf-field'), function (f) { if (!f.hidden) n++; });
+  return n;
+}
+function updateBar(box) {
+  var changed = box.querySelectorAll('.cf-field.is-changed').length;
+  var cnt = box.querySelector('.cf-count');
+  if (cnt) cnt.textContent = changed ? ('已修改 ' + changed + ' 项') : '';
+  var hit = box.querySelector('.cf-hit');
+  if (hit) {
+    var inp = box.querySelector('.cf-search input');
+    var filtered = box.classList.contains('only-changed') || (inp && inp.value.trim());
+    var all = box.querySelectorAll('.cf-field').length;
+    hit.textContent = filtered ? (visibleFieldCount(box) + ' / ' + all + ' 项') : '';
+  }
+}
+function applyFilter(box) {
+  var inp = box.querySelector('.cf-search input');
+  var q = ((inp && inp.value) || '').trim().toLowerCase();
+  var only = box.classList.contains('only-changed');
+  Array.prototype.forEach.call(box.querySelectorAll('.cf-field'), function (f) {
+    var hit = true;
+    if (q && fieldSearchText(f).indexOf(q) < 0) hit = false;
+    if (only && !f.classList.contains('is-changed')) hit = false;
+    f.hidden = !hit;
+  });
+  /* 整组没有命中就隐藏整组；有筛选时把折叠的分组展开，否则结果藏在折叠里 */
+  Array.prototype.forEach.call(box.querySelectorAll('.cf-grp'), function (g) {
+    g.hidden = !g.querySelector('.cf-field:not([hidden])');
+  });
+  if (q || only) {
+    Array.prototype.forEach.call(box.querySelectorAll('.cf-grp-b.is-collapsed'), function (b) {
+      b.classList.remove('is-collapsed');
+      var h = b.previousElementSibling;
+      if (h) h.setAttribute('aria-expanded', 'true');
+    });
+    Array.prototype.forEach.call(box.querySelectorAll('details.cf-advanced'), function (d) { d.open = true; });
+  }
+  /* 高级选项整块没有命中就整块收起（否则会留下一个只有标题的空框） */
+  Array.prototype.forEach.call(box.querySelectorAll('details.cf-advanced'), function (d) {
+    d.hidden = !d.querySelector('.cf-field:not([hidden])');
+  });
+  updateBar(box);
+}
+function buildBar(box) {
+  if (!box.querySelector('.cf-field')) return;
+  var groups = Array.prototype.filter.call(box.querySelectorAll('.cf-grp'), function (g) {
+    return g.querySelector('.cf-field');
+  });
+  var bar = document.createElement('div');
+  bar.className = 'cf-bar';
+  var nav = '';
+  if (groups.length > 1) {
+    nav = '<div class="cf-nav" role="tablist" aria-label="配置分区">'
+      + groups.map(function (g, i) {
+        return '<button type="button" role="tab" data-goto="' + i + '">'
+          + esc(g.getAttribute('data-grp') || '其他')
+          + '<b>' + g.querySelectorAll('.cf-field').length + '</b></button>';
+      }).join('') + '</div>';
+  }
+  bar.innerHTML = nav
+    + '<div class="cf-bar-r">'
+    + '<span class="cf-meta cf-hit" aria-live="polite"></span>'
+    + '<label class="cf-search"><input type="search" placeholder="搜索配置项 / 说明"'
+    + ' aria-label="搜索配置项"></label>'
+    + '<label class="cf-only"><input type="checkbox"> 只看已改</label>'
+    + '<span class="cf-meta cf-count"></span>'
+    + '</div>';
+  box.insertBefore(bar, box.firstChild);
+
+  var chips = bar.querySelectorAll('.cf-nav button');
+  Array.prototype.forEach.call(chips, function (btn) {
+    btn.addEventListener('click', function () {
+      var g = groups[Number(btn.getAttribute('data-goto')) | 0];
+      if (!g) return;
+      Array.prototype.forEach.call(chips, function (b) { b.classList.remove('on'); });
+      btn.classList.add('on');
+      var body = g.querySelector('.cf-grp-b');
+      if (body && body.classList.contains('is-collapsed')) {
+        body.classList.remove('is-collapsed');
+        var h = body.previousElementSibling;
+        if (h) h.setAttribute('aria-expanded', 'true');
+      }
+      g.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
+  var inp = bar.querySelector('.cf-search input');
+  if (inp) {
+    inp.addEventListener('input', function () { applyFilter(box); });
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { inp.value = ''; applyFilter(box); inp.blur(); }
+    });
+  }
+  var only = bar.querySelector('.cf-only input');
+  if (only) {
+    only.addEventListener('change', function () {
+      box.classList.toggle('only-changed', only.checked);
+      applyFilter(box);
+    });
+  }
+  updateBar(box);
+}
+function bindBar(box) {
+  if (box._barBound) return;      /* 表单会重渲染，监听只挂一次（挂在稳定容器上） */
+  box._barBound = true;
+  box.addEventListener('input', function (e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    var f = t.closest('.cf-field');
+    if (!f || f._orig == null) return;
+    f.classList.toggle('is-changed', fieldDirty(f));
+    updateBar(box);
+  });
 }
 
 /* 记录当前表单值（options_from 动态选项要用）：

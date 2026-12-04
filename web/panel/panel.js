@@ -32,6 +32,7 @@ const P = {
   tab: 'form',
   logs: {},                   // {'': {lines,auto,raw}, '2': {...}}
   filter: 'info',
+  logQuery: '',            // 日志页关键字过滤（大小写不敏感）
   timer: null, pollFn: null, pollMs: 10000,
   booted: false
 };
@@ -51,6 +52,16 @@ const PLUGIN_ICON_SPRITE = '<svg xmlns="http://www.w3.org/2000/svg" style="displ
   + '<symbol id="i-file-video" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M15.033 13.44a.647.647 0 0 1 0 1.12l-4.065 2.352a.645.645 0 0 1-.968-.56v-4.704a.645.645 0 0 1 .967-.56z"/></symbol>'
   + '<symbol id="i-heart" viewBox="0 0 24 24"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></symbol>'
   + '<symbol id="i-bilibili" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M14.026 11.771c.209-.895 1.47-1.035 1.872-.211A1 1 0 0 1 16 12v2c-.022.383-.206.725-.56.898c-.693.339-1.398-.169-1.44-.898v-2Zm-6 0c.209-.895 1.47-1.035 1.872-.211A1 1 0 0 1 10 12v2c-.022.383-.206.725-.56.898c-.693.339-1.398-.169-1.44-.898v-2ZM7.131 6l-.963-1.445a1 1 0 0 1-.159-.423c-.122-.909 1.004-1.492 1.674-.863l.149.176L9.535 6h4.93l1.703-2.555l.149-.176c.67-.629 1.796-.046 1.674.863a1 1 0 0 1-.159.423L16.869 6c.676 0 1.381-.051 2.048.106C20.764 6.538 21.946 8.139 22 10v7c-.031 1.066-.41 2.067-1.172 2.828c-.761.762-1.762 1.141-2.828 1.172H6c-2.266-.065-3.935-1.734-4-4v-7c.054-1.861 1.236-3.462 3.083-3.894C5.75 5.949 6.455 6 7.131 6M4.026 17.324C4.186 18.308 5.031 18.961 6 19h12c1.146-.046 1.954-.854 2-2v-7a2.1 2.1 0 0 0-.223-.919C19.426 8.403 18.748 8.03 18 8H6c-1.146.046-1.954.854-2 2v7Z"/></symbol>'
+  + '</svg>';
+/* 2026-11-30：补齐 UI 里还在用的几个语义图标（原来它们是 emoji 且没进 ICON_MAP，
+   会原样渲染成彩色 emoji，与线性图标混在一起）。 */
+const EXTRA_ICON_SPRITE = '<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true" focusable="false">'
+  + '<symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M7 8h10v3a5 5 0 0 1-10 0z"/><path d="M12 16v5"/></symbol>'
+  + '<symbol id="i-crown" viewBox="0 0 24 24"><path d="M4 18h16"/><path d="m5 18-2-9 5 4 4-7 4 7 5-4-2 9z"/></symbol>'
+  + '<symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.2 19 6v5.6c0 4.2-2.9 7.6-7 9.2-4.1-1.6-7-5-7-9.2V6z"/></symbol>'
+  + '<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M12 11v5.6"/><path d="M12 7.6h.01"/></symbol>'
+  + '<symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4.4" width="18" height="4.2" rx="1.2"/><path d="M5 8.6v10a1.5 1.5 0 0 0 1.5 1.4h11a1.5 1.5 0 0 0 1.5-1.4v-10"/><path d="M10 12.6h4"/></symbol>'
+  + '<symbol id="i-outbox" viewBox="0 0 24 24"><path d="M12 3.6v9.4"/><path d="m8.4 7.2 3.6-3.6 3.6 3.6"/><path d="M4.6 13.6v4.6A1.8 1.8 0 0 0 6.4 20h11.2a1.8 1.8 0 0 0 1.8-1.8v-4.6"/></symbol>'
   + '</svg>';
 /* 插件图标：外壳只提供通用机制，**具体映射由各端 index.html 注入**
    （`PANEL.pluginIcons = {插件key: symbolId}`，见 tests/test_dual_end_assets.py 的
@@ -78,7 +89,7 @@ function ensureShell() {
   if (document.getElementById("appReady")) return;
   const holder = document.createElement("div");
   holder.id = "appReady";
-  holder.innerHTML = ICON_SPRITE + PLUGIN_ICON_SPRITE + SHELL_HTML;
+  holder.innerHTML = ICON_SPRITE + PLUGIN_ICON_SPRITE + EXTRA_ICON_SPRITE + SHELL_HTML;
   document.body.insertBefore(holder, document.body.firstChild);
 }
 
@@ -411,7 +422,7 @@ async function refreshStatusParts() {
 }
 
 /* ---------------------------------------------------------------- 图标水合 */
-const ICON_MAP = { '\u{1F916}': 'bot', '\u{1F431}': 'paw', '\u{1F9E9}': 'plugin', '\u{1F465}': 'users', '\u{1F4CA}': 'dashboard', '\u{1F50D}': 'search', '\u{1F4F1}': 'qr', '\u{1F504}': 'refresh', '\u25B6': 'play', '\u23F9': 'stop', '\u{1F5A5}': 'monitor', '\u{1F319}': 'moon', '\u2600': 'sun', '\u2699': 'settings', '\u{1F6E0}': 'wrench', '\u{1F4C4}': 'file', '\u{1F5C2}': 'folder', '\u{1F9EA}': 'flask', '\u{1F4AC}': 'chat', '\u{1F680}': 'rocket', '\u26A0': 'warn', '\u2705': 'check', '\u2713': 'check', '\u274C': 'x', '\u2717': 'x', '\u{1F512}': 'lock', '\u{1F464}': 'user', '\u{1F552}': 'clock', '\u231B': 'clock', '\u{1F4C8}': 'trend', '\u{1F4CB}': 'filetext', '\u2630': 'menu', '\u{1F6AA}': 'logout', '\u{1F500}': 'shuffle', '\u{1F4A1}': 'bulb', '\u2B07': 'download', '\u{1F4BE}': 'save', '\u{1F4ED}': 'mailOpen', '\u{1F4C1}': 'folder', '\u2795': 'plus', '\u{1F527}': 'wrench', '\u{1F517}': 'lock', '\u{1F4E6}': 'puzzle' };
+const ICON_MAP = { '\u{1F916}': 'bot', '\u{1F431}': 'paw', '\u{1F9E9}': 'plugin', '\u{1F465}': 'users', '\u{1F4CA}': 'dashboard', '\u{1F50D}': 'search', '\u{1F4F1}': 'qr', '\u{1F504}': 'refresh', '\u25B6': 'play', '\u23F9': 'stop', '\u{1F5A5}': 'monitor', '\u{1F319}': 'moon', '\u2600': 'sun', '\u2699': 'settings', '\u{1F6E0}': 'wrench', '\u{1F4C4}': 'file', '\u{1F5C2}': 'folder', '\u{1F9EA}': 'flask', '\u{1F4AC}': 'chat', '\u{1F680}': 'rocket', '\u26A0': 'warn', '\u2705': 'check', '\u2713': 'check', '\u274C': 'x', '\u2717': 'x', '\u{1F512}': 'lock', '\u{1F464}': 'user', '\u{1F552}': 'clock', '\u231B': 'clock', '\u{1F4C8}': 'trend', '\u{1F4CB}': 'filetext', '\u2630': 'menu', '\u{1F6AA}': 'logout', '\u{1F500}': 'shuffle', '\u{1F4A1}': 'bulb', '\u2B07': 'download', '\u{1F4BE}': 'save', '\u{1F4ED}': 'mailOpen', '\u{1F4C1}': 'folder', '\u2795': 'plus', '\u{1F527}': 'wrench', '\u{1F517}': 'lock', '\u{1F4E6}': 'puzzle', '\u{1F50C}': 'plug', '\u{1F451}': 'crown', '\u{1F6E1}': 'shield', '\u{2139}': 'info', '\u{1F5C4}': 'archive', '\u{1F4E4}': 'outbox' };
 const ICON_SKIP = { INPUT: 1, TEXTAREA: 1, SELECT: 1, PRE: 1, CODE: 1, SCRIPT: 1, STYLE: 1, SVG: 1 };
 function iconSvg(id) { return '<svg class="ico" aria-hidden="true" focusable="false"><use href="#i-' + id + '"></use></svg>'; }
 function _skip(node) {
@@ -678,7 +689,9 @@ function renderLogViewer(sfx) {
     v.innerHTML = (st.raw || '暂无容器日志').split('\n').map(function (l) { return esc(l); }).join('\n');
   } else {
     const rows = [];
+    const q = (P.logQuery || '').trim().toLowerCase();
     (st.raw || '暂无日志').split('\n').forEach(function (line) {
+      if (q && line.toLowerCase().indexOf(q) < 0) return;
       const cls = logLineClass(line);
       if (P.filter === 'error' && cls !== 'error') return;
       if (P.filter === 'warn' && cls !== 'warn' && cls !== 'error') return;
@@ -686,7 +699,7 @@ function renderLogViewer(sfx) {
       if (P.filter === 'debug' && cls !== 'debug') return;
       let display = esc(line);
       const tm = line.match(/^(\d{2}-\d{2} \d{2}:\d{2}:\d{2})/);
-      if (tm) display = '<span style="color:#6a737d">' + tm[1] + '</span>' + display.slice(tm[1].length);
+      if (tm) display = '<span class="log-ts">' + tm[1] + '</span>' + display.slice(tm[1].length);
       rows.push('<div class="' + cls + '">' + display + '</div>');
     });
     let html = '';
@@ -1038,6 +1051,8 @@ function logAct(name, sfx) {
 function bindDelegates() {
   document.addEventListener('input', function (e) {
     if (e.target.closest && e.target.closest('#configForm')) markCfgDirty();
+    const sq = e.target.closest && e.target.closest('[data-log-search]');
+    if (sq) { P.logQuery = sq.value || ''; renderLogViewer(sq.getAttribute('data-sfx') || ''); }
   });
   document.addEventListener('change', function (e) {
     const t = e.target;
@@ -1048,6 +1063,8 @@ function bindDelegates() {
     if (el) { setLogAutoRefresh(el.getAttribute('data-sfx') || '', el.checked); return; }
     el = t.closest('[data-log-filter]');
     if (el) { P.filter = el.value; scrollLogToEnd(''); renderLogViewer(''); return; }
+    el = t.closest('[data-log-search]');
+    if (el) { P.logQuery = el.value || ''; renderLogViewer(el.getAttribute('data-sfx') || ''); return; }
     el = t.closest('[data-tg-all]');
     if (el) { tgToggleAll(el.checked); return; }
     el = t.closest('.tg-ac');

@@ -1,0 +1,19 @@
+# SearXNG settings — 只为本机 bot 插件提供 JSON 搜索，不对外暴露。
+# 基于官方默认配置（use_default_settings），仅覆盖必要项。
+use_default_settings: true
+
+server:
+  secret_key: "BhqpmMQHxzsDgBAnPV9kKf54YeRB4AcX"
+  image_proxy: true
+
+# wikipedia / wikidata / openstreetmap 等引擎要求 contact_url，填公开域名即可
+general:
+  contact_url: "https://bot.bdlxx.com"
+
+search:
+  # 打开 JSON 输出（默认只开 html，插件靠 format=json 取结果）
+  formats:
+    - html
+    - json
+  # 默认语言中文，结果更贴近群内提问（locale 用 Babel 连字符标签）
+  default_lang: "zh-CN"

@@ -54,6 +54,7 @@ bash <(curl -s https://raw.githubusercontent.com/Bdlxx/NapCat-WordLibBot/master/
 |------|------|
 | **WebSocket（正向）** | 机器人作为客户端连接 NapCat（`WS_URL`），接收事件推送、下发 API 调用，为主通道 |
 | **HTTP API** | NapCat 的 REST API（`NAPCAT_HTTP`），用于状态探测/管理面板等场景 |
+| **QQ 开放平台官方机器人** | 另有一种实例不走 NapCat：`PLATFORM=qq_official` + `QQ_APP_ID/QQ_APP_SECRET`，由 `qqbot_main.py` + `platforms/qq_official.py` 直连官方 WS 网关与 REST（群 @ / 私聊 C2C）。老插件通过 OneBot 形状事件与发送桥复用 |
 
 ### 鉴权
 
@@ -69,6 +70,23 @@ bash <(curl -s https://raw.githubusercontent.com/Bdlxx/NapCat-WordLibBot/master/
 
 文字、图片、视频、文件、@、回复、语音（record）、**合并转发（forward / 聊天记录卡片）** 等；
 合并转发通过 `send_group_forward_msg` 发送，支持自定义 `news` 外显（平台 / @作者 / 简介）。
+
+### 官方机器人实例的绑定
+
+官方平台只有 openid，首次使用需要在群里/私聊完成绑定：
+
+- `绑定群号 <QQ群号>`：群主/管理员或把机器人拉进群的人发送
+- `绑定QQ <你的QQ号>`：每个用户自己发送
+
+未绑定时机器人会提醒并暂停处理普通消息；绑定后按 QQ 号/群号识别，签到、结婚、头像、面板群卡片等
+按 QQ 号工作的功能恢复正常。`/我的绑定` 查看当前绑定，`/解绑QQ` / `/解绑群号` 可解除。
+
+> 本部署的官方机器人实例所有指令统一以 `/` 开头（如 `/签到`、`/#状态`、`/开启AI对话`），
+> 发 `/指令` 可获取完整列表；不带 `/` 的文本按普通聊天处理。
+
+默认只有群里 **@ 机器人** 的消息会推给机器人；在手机 QQ 的群设置 → 机器人里把
+「机器人可获取的群聊消息范围」改成「获取群内全部消息」后，`/` 指令可以不用 @ 直接发，
+普通聊天也会进入插件链（普通模式仍只认 @/唤醒词，伪人模式按伪人规则接话）。
 
 ### 适配说明
 
@@ -331,7 +349,9 @@ WebUI 自动识别 `commands`（文本）、`settings`（开关/数字）、`mes
 ├── install.sh              # 一键安装管理脚本（含插件仓库拉取）
 ├── set_password.sh         # Web面板密码管理工具
 ├── watchdog.py             # 看门狗进程（监听「重启」命令）
-├── main.py                 # SDK 框架入口
+├── main.py                 # SDK 框架入口（OneBot v11 / NapCat）
+├── qqbot_main.py           # QQ 开放平台官方机器人实例入口（不使用 NapCat）
+├── platforms/              # 平台接入层（qq_official：官方 WS/REST + OneBot 形状转换）
 ├── config.json             # 机器人配置（gitignored）
 ├── plugins/                # 插件目录（动态加载）
 │   ├── wordlib.py          # 词库插件（内置）

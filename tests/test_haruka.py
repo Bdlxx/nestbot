@@ -231,6 +231,57 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(hb.parse_live_time(""), 0)
         self.assertEqual(hb.parse_live_time("not-a-time"), 0)
 
+    def test_live_start_ts_rules(self):
+        self.assertEqual(hb.live_start_ts(100, 200, True), 200)    # 接口 live_time 最准
+        self.assertEqual(hb.live_start_ts(100, 0, True), 100)      # 没接口时间 → 继承旧 since
+        self.assertEqual(hb.live_start_ts(100, 0, False), 0)       # 新开播不继承旧直播
+        self.assertEqual(hb.live_start_ts(0, 0, True), 0)
+        self.assertEqual(hb.live_start_ts("100", "", True), 100)   # 容错字符串
+        self.assertEqual(hb.live_start_ts(None, None, True), 0)
+
+    def test_live_duration_survives_restart_without_live_time(self):
+        """重启超过停机容忍后仍在播：下播时长从原开播时刻算，而不是重启时刻。"""
+        import time as _t
+        now = int(_t.time())
+        T0 = now - 2 * 3600                    # 两小时前开播
+
+        class FakeStore:
+            def __init__(self, state): self.state = state; self.written = []
+            def uids_for(self, kind): return ["1"]
+            def live_state(self, uid): return dict(self.state) if self.state else None
+            def set_live_state(self, uid, state):
+                self.state = dict(state); self.written.append(dict(state)); return True
+            def name(self, uid): return "A"
+            def set_name(self, uid, name): pass
+
+        class FakeClient:
+            def __init__(self):
+                self.status = 1
+                self.live_time = 0            # 关键：接口没给 live_time
+            def live_status(self, uids):
+                return {"1": {"uid": 1, "uname": "A", "live_status": self.status,
+                              "live_time": self.live_time, "title": "t", "room_id": 9}}
+
+        store = FakeStore({"status": 1, "since": T0, "title": "t", "ts": now - 7200})
+        client = FakeClient()
+        offs = []
+        saved = (hb._store, hb._client, hb._live_mem, hb.push_live_on,
+                 hb.push_live_off, hb.cfgv, hb._plog)
+        hb._store, hb._client, hb._live_mem = store, client, {}
+        hb.push_live_on = lambda *a, **k: 1
+        hb.push_live_off = lambda uid, info, since=0, name=None: offs.append(since) or 1
+        hb.cfgv = lambda *a, **k: True
+        hb._plog = lambda *a, **k: None
+        try:
+            hb.poll_live()                    # 重启后第一轮（停机 2h > 容忍）
+            self.assertEqual(hb._live_mem["1"]["since"], T0)
+            client.status = 0
+            hb.poll_live()                    # 下播
+        finally:
+            (hb._store, hb._client, hb._live_mem, hb.push_live_on,
+             hb.push_live_off, hb.cfgv, hb._plog) = saved
+        self.assertEqual(offs, [T0])          # 时长按原开播时刻计算
+
     def test_human_duration(self):
         self.assertEqual(hb.human_duration(45), "45 秒")
         self.assertEqual(hb.human_duration(600), "10 分钟")

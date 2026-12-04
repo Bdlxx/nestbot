@@ -115,6 +115,8 @@ def log_toolbar(sfx, lines, auto=True, with_filter=True):
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
         <select id="logLinesSel{sfx}" data-log-lines="1" data-sfx="{sfx}">{opts}</select>
         {filt}
+        <label class="log-search"><input type="search" id="logSearch{sfx}" data-log-search="1"
+          data-sfx="{sfx}" placeholder="搜索日志关键字" aria-label="搜索日志关键字"></label>
         <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-regular);cursor:pointer">
           <input type="checkbox" id="logAutoRef{sfx}"{' checked' if auto else ''}
             data-log-auto="1" data-sfx="{sfx}"> 自动刷新(5s)

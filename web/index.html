@@ -290,10 +290,18 @@ async function handleLogin() {
   document.getElementById('loginBtnText').textContent = '登录中...';
   try {
     const r = await fetch('/api/portal-login', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({password:pwd}) });
-    const d = await r.json();
+    const _txt = await r.text();
+    let d = null;
+    try { d = JSON.parse(_txt); } catch (e) { d = null; }
+    if (!d) {
+      // 拿到的是 HTML（301/404/网关错误页）——多半是没走 https 或代理把 POST 降级了
+      showToast('❌ 登录服务异常（HTTP ' + r.status + '），请确认用 https 打开面板', 'error');
+      return;
+    }
     if (d.success && d.redirect) { await showBots(d.redirect); }
     else {
-      showToast('❌ 密码错误，请重试', 'error');
+      // 服务端会区分「密码错误 / 尝试过于频繁」，别一律提示密码错
+      showToast('❌ ' + (d.message || '密码错误，请重试'), 'error');
       document.getElementById('passwordInput').value = '';
       document.getElementById('passwordInput').focus();
     }

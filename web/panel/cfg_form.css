@@ -77,3 +77,100 @@
   .cf-objcell{min-width:100%;}
   .cf-objops{width:100%;justify-content:flex-end}
 }
+
+
+/* ---------------- 页面内布局 v2（2026-11-30） ----------------
+   目标：46 项配置不再单列铺开。
+   结构：分区条（锚点 + 搜索 + 已改计数）→ 每个分组一张"两列网格"。
+   - 开关类字段（控件是 .cf-check）自动变成"标签左 / 开关右"的行式；
+   - 文本框/数字/下拉按两列并排；
+   - 多行文本、列表、对象列表、多选下拉整行铺开。
+   只用 --cf-* 适配令牌，两端共用。                                */
+
+/* 卡片默认 overflow:hidden（panel.css），会让吸顶失效 —— 只有带表单的卡片放开裁剪 */
+.card:has(.cf-bar){overflow:visible}
+
+/* 分区条 */
+.cf-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  padding:6px 0 10px;margin:0 0 2px;
+  /* 吸顶：滚到表单中段也能点分区/搜索（背景必须不透明，否则下面的字段会透出来） */
+  position:sticky;top:-20px;z-index:3;
+  background:var(--cf-bar-bg,var(--bg-card,#fff));
+  border-bottom:1px solid var(--cf-line,var(--border-light,#e5e7eb))}
+.cf-nav{display:flex;flex-wrap:wrap;gap:2px;min-width:0}
+.cf-nav button{height:26px;padding:0 9px;border-radius:var(--cf-radius,var(--radius,6px));
+  border:1px solid transparent;background:none;font-size:12px;cursor:pointer;
+  color:var(--cf-muted,var(--text-secondary,#6b7280));white-space:nowrap;font-family:inherit}
+.cf-nav button:hover{background:var(--cf-soft,var(--bg-hover,#eef3fb));
+  color:var(--cf-fg,var(--text-primary,#111827))}
+.cf-nav button.on{background:var(--cf-acc-soft,var(--bg-active,#e4edfc));
+  color:var(--cf-acc,var(--color-primary,#1E40AF));border-color:var(--cf-acc-soft,var(--bg-active,#e4edfc))}
+.cf-nav button b{font-weight:600;font-size:10.5px;opacity:.72;margin-inline-start:4px}
+.cf-bar-r{margin-inline-start:auto;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.cf-search{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 9px;
+  min-width:172px;border:1px solid var(--cf-line,var(--border-color,#d1d5db));
+  border-radius:var(--cf-radius,var(--radius,6px));
+  background:var(--cf-input-bg,var(--bg-input,#fff))}
+.cf-search input{border:0;background:none;outline:none;font:inherit;font-size:12px;width:100%;
+  color:var(--cf-fg,var(--text-primary,#111827))}
+.cf-search input::placeholder{color:var(--cf-muted,var(--text-secondary,#6b7280))}
+.cf-meta{font-size:11.5px;color:var(--cf-muted,var(--text-secondary,#6b7280));white-space:nowrap}
+.cf-only{display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;
+  color:var(--cf-muted,var(--text-secondary,#6b7280));white-space:nowrap;user-select:none}
+.cf-only input{width:14px;height:14px;accent-color:var(--cf-acc,var(--color-primary,#1E40AF));cursor:pointer}
+
+/* 两列网格：分组都占满整行，分组内部再二分 */
+.cf-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  column-gap:24px;align-items:start}
+.cf-grid>.cf-grp,.cf-grid>.cf-advanced{grid-column:1 / -1}
+.cf-grp{scroll-margin-top:96px}
+.cf-grp-b{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  column-gap:24px;align-items:start}
+.cf-grid .cf-field{margin:0;padding:10px 0;
+  border-top:1px solid var(--cf-line-soft,#eef1f6)}
+.cf-grid [hidden]{display:none!important}
+/* 分组标题自己不再画分隔线：第一条字段的上边线就是分隔线 */
+.cf-grp > .cf-grp-h{border-bottom:0;padding-bottom:0;margin-bottom:0}
+
+/* 宽字段：整行 */
+/* 只有配置页的网格里才做"整行铺开"；设置页等其它地方复用 .cf-field 时不受影响 */
+.cf-grid .cf-field:has(> textarea),
+.cf-grid .cf-field:has(> .cf-rows),
+.cf-grid .cf-field:has(> .cf-objlist),
+.cf-grid .cf-field:has(select[multiple]),
+.cf-grid .cf-field.is-wide{grid-column:1 / -1}
+
+/* 开关类：标签 + 说明在左，控件贴右，省掉一行 */
+.cf-field:has(> .cf-check){display:grid;grid-template-columns:minmax(0,1fr) auto;
+  column-gap:12px;row-gap:2px;align-items:start}
+.cf-field:has(> .cf-check) > .cf-label{grid-column:1;grid-row:1;margin-bottom:0}
+.cf-field:has(> .cf-check) > .cf-check{grid-column:2;grid-row:1;justify-self:end;margin-top:1px}
+/* 说明可能有多条（help + "配置里当前没有这一项"），一律自动排到下一行，不能都钉在第 2 行 */
+.cf-field:has(> .cf-check) > .cf-help{grid-column:1;grid-row:auto}
+.cf-field:has(> .cf-check) > .cf-err{grid-column:1 / -1}
+
+/* 已改标记：标签后一个小圆点（只在内容真的与初始值不同时出现） */
+.cf-field.is-changed > .cf-label::after{content:"";display:inline-block;
+  width:5px;height:5px;border-radius:50%;margin-inline-start:6px;vertical-align:2px;
+  background:var(--cf-acc,var(--color-primary,#1E40AF))}
+/* 只看已改 */
+.cf-form.only-changed .cf-field:not(.is-changed){display:none!important}
+
+/* 窄屏：单列（触控目标仍按下面的 44px 规则） */
+@media (max-width:900px){
+  .cf-bar{top:-16px}
+  .cf-grid,.cf-grp-b{grid-template-columns:minmax(0,1fr)}
+  .cf-nav button{height:30px}
+  .cf-search{min-width:0;flex:1 1 140px;height:34px}
+}
+@media (max-width:768px){.cf-bar{top:-12px}}
+
+/* ---------------- 分组可折叠 ---------------- */
+.cf-grp{margin:6px 0 2px}
+.cf-grp-h.cf-group{display:flex;align-items:center;gap:6px;width:100%;background:none;
+  border:0;padding:2px 0;margin:0;cursor:pointer;text-align:left;color:inherit}
+.cf-grp-h .cf-grp-arrow{width:0;height:0;flex:0 0 auto;
+  border-left:5px solid currentColor;border-top:4px solid transparent;border-bottom:4px solid transparent;
+  transition:transform .15s ease;transform:rotate(90deg);opacity:.55}
+.cf-grp-h[aria-expanded="false"] .cf-grp-arrow{transform:rotate(0deg)}
+.cf-grp-b.is-collapsed{display:none}

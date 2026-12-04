@@ -1,0 +1,12 @@
+打包时间: 2026-12-04 00:52:28 +0000
+来源主机: racknerd-a7cade1
+来源仓库: /root/botnest
+git HEAD: 9406e1b
+未提交改动: 69 个文件
+Python: Python 3.12.3
+
+包内结构:
+  botnest/                 代码根（等同服务器 /root/botnest）
+  botnest/template_instance 模板实例（不含 main.py/config.json/venv）
+  botnest/dev/             本地初始化、启动、停止脚本 + 迁移手册
+  botnest/private/         含密钥的参考文件（勿外传）

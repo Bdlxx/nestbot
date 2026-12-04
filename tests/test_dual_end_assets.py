@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
-"""两端共用资产的一致性测试（双端对齐铁律）。
+"""面板共用资产检查。
 
-共用文件必须是**同一份字节**，否则 Linux 面板与 Windows 桌面面板的行为会慢慢分叉：
+2026-11-24 起 **Windows 独立版停止维护**（见 `docs/主程序改造计划书.md` §范围/§决策 6：
+"Windows 停止维护；后续 WSL 直接复用 Linux 代码"），所以"双端同字节"不再是硬约束：
+`test_byte_identical_with_windows_side` 默认跳过，需要时用 `DUAL_END_SYNC=1` 打开
+（万一哪天复活 AsterCore 端，用它之前先跑一遍就知道差多少）。
+
+仍然有效的两条是下面那两个"不许写死端专属内容"的检查 —— 它们保护的是
+**面板外壳与表单模块的通用性**（接口地址只能由各端 index.html 注入 `PANEL.endpoints`），
+跟 Windows 在不在维护无关。
+
+历史表（停维前的对应关系）：
 
 | 资产 | Linux（主本） | Windows 桌面（副本） |
 |---|---|---|
@@ -12,7 +21,6 @@
 | 表单控件映射 + 取值 | `web/panel/cfg_form.js` | `src/astercore/web/static/cfg_form.js` |
 | 表单控件样式 | `web/panel/cfg_form.css` | `src/astercore/web/static/cfg_form.css` |
 
-Windows 端仓库不在本机时自动跳过（公开仓库的其他人跑测试不该因此失败）。
 跑法：cd /root/botnest && python3 -m unittest tests.test_dual_end_assets -v
 """
 import hashlib
@@ -21,6 +29,8 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIN = '/root/astercore'
+# 双端同字节校验：默认跳过（Windows 已停维）；DUAL_END_SYNC=1 才强制
+SYNC_CHECK = os.environ.get('DUAL_END_SYNC') == '1'
 
 PAIRS = [
     ('web/config_schema.py', 'src/astercore/core/config_schema.py'),
@@ -43,6 +53,9 @@ class DualEndAssetTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(ROOT, linux_rel)), linux_rel)
 
     def test_byte_identical_with_windows_side(self):
+        if not SYNC_CHECK:
+            self.skipTest('Windows 独立版 2026-11-24 起停止维护，不再强制双端同字节；'
+                          '要校验请设 DUAL_END_SYNC=1')
         if not os.path.isdir(WIN):
             self.skipTest('本机没有 Windows 端仓库（/root/astercore）')
         for linux_rel, win_rel in PAIRS:

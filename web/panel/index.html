@@ -8,19 +8,21 @@
 <!-- 两端共用的面板样式与外壳（与 Windows 端同一份字节，见 tests/test_dual_end_assets.py） -->
 <link rel="stylesheet" href="panel.css?v=60733601">
 
-<link rel="stylesheet" href="fonts/harmonyos.css?v=1">
-<link rel="stylesheet" href="cfg_form.css?v=bf619f27">
+<link rel="stylesheet" href="fonts/harmonyos.css?v=e79919f6">
+<link rel="stylesheet" href="cfg_form.css?v=938e3ce2">
+<link rel="stylesheet" href="lx.css?v=adde4b37">
 </head>
 <body>
-<script src="cfg_form.js?v=d48a9cf1"></script>
-<script src="panel.js?v=0c9de343"></script>
+<script src="cfg_form.js?v=58acc1ee"></script>
+<script src="panel.js?v=c9487374"></script>
 <script>
 /* ==========================================================================
    Linux 机器人面板：这里**只声明"接口在哪"和"显示哪些页"**。
    界面（骨架/导航/交互）全在共用的 panel.js，页面内容全在后端 web/ui_pages.py。
    ========================================================================== */
-const botNum = parseInt(new URLSearchParams(location.search).get('bot') || '0', 10) || 1;
-const BOT_NAME_HINT = botNum === 1 ? '依星' : '羽笙';
+/* 实例编号既可能是 QQ 号（纯数字），也可能是 qqbot 这类官方机器人短名 —— 保持字符串 */
+const botNum = (new URLSearchParams(location.search).get('bot') || '1');
+const BOT_NAME_HINT = '';
 const BASE = '/api/bot/' + botNum;
 
 /* 写操作要带 CSRF 防护头（面板后端要求） */
@@ -115,7 +117,8 @@ PANEL.nav = [
   { id: 'manage', icon: '🛠️', label: '运行管理', group: '管理' },
   { id: 'config', icon: NAV_ICON_PLUGINS, label: '插件配置', group: '管理', sub: true },
   { id: 'groups', icon: '👥', label: '群聊管理', group: '管理', ids: ['group'] },
-  { id: 'logs', icon: '📋', label: '运行日志', group: '管理', sub: true, ids: ['napcat_logs'] }
+  { id: 'store', icon: '🗄️', label: '消息库', group: '管理' },
+  { id: 'logs', icon: '📋', label: '运行日志', group: '管理' }
 ];
 
 /* 左下角「设置」齿轮里放什么（Windows 端放的是"更新/设置/引导"三个页面；
@@ -146,12 +149,14 @@ PANEL.hooks = {
   identity: async function () {
     const d = await PANEL.api(BASE + '/info');
     if (!d.success) return;
-    PANEL.$('botAvatar').src = 'https://q1.qlogo.cn/g?b=qq&nk=' + d.qq + '&s=640';
+    const official = d.platform === 'qq_official';
+    const avatar = official ? 'favicon.ico' : ('https://q1.qlogo.cn/g?b=qq&nk=' + d.qq + '&s=640');
+    PANEL.$('botAvatar').src = avatar;
     PANEL.$('botName').textContent = d.name || BOT_NAME_HINT;
-    PANEL.$('botSub').textContent = 'QQ ' + d.qq;
+    PANEL.$('botSub').textContent = official ? ('AppID ' + d.qq) : ('QQ ' + d.qq);
     document.title = (d.name || BOT_NAME_HINT) + ' - 管理面板';
     const icon = document.querySelector('link[rel="icon"]');
-    if (icon) icon.href = 'https://q1.qlogo.cn/g?b=qq&nk=' + d.qq + '&s=640';
+    if (icon) icon.href = avatar;
   },
   logout: function () { post('/api/logout').then(function () { location.href = '/'; }); },
   /* 配置页对象列表的「测试」按钮：把这一行当场的值发过去测（不必先保存） */
@@ -184,31 +189,21 @@ PANEL.hooks = {
     }
     pop.innerHTML = '<div class="acct-pop-title">切换机器人</div>' + bots.map(function (b) {
       const qq = String(b.qq || b.num);
-      const active = Number(qq) === botNum;
+      const active = String(qq) === String(botNum);
+      const official = b.platform === 'qq_official';
+      const retired = !!b.retired;
+      const sub = retired ? '已合并停用（回退副本）'
+        : ((official ? '官方机器人' : ('QQ ' + PANEL.esc(qq))) + (active ? ' · 当前' : ''));
       return '<div class="acct-row ' + (active ? 'active' : '') + '" role="button" tabindex="0"'
         + ' data-acct-pick="' + PANEL.esc(qq) + '">'
-        + '<span class="status-dot ' + (b.running ? 'green' : 'red') + '"></span>'
+        + '<span class="status-dot ' + (retired ? 'yellow' : (b.running ? 'green' : 'red')) + '"></span>'
         + '<span style="min-width:0;flex:1"><span class="a-name">' + PANEL.esc(b.name || ('Bot_' + qq)) + '</span>'
-        + '<div class="a-sub">QQ ' + PANEL.esc(qq) + (active ? ' · 当前' : '') + '</div></span></div>';
+        + '<div class="a-sub">' + sub + '</div></span></div>';
     }).join('');
   },
   pickAccount: function (key) { location.href = '/panel/?bot=' + encodeURIComponent(key); },
   subMenus: {
     config: function (sub) { renderPluginList(sub); },
-    /* 日志二级项与插件二级项同构：has-icon + sprite 图标 + title，
-       这样收起成竖条时也是居中的图标（而不是被省略号截断的文字） */
-    logs: function (sub) {
-      function item(id, label, icon) {
-        const active = PANEL.page === id;
-        return '<div class="nav-sub-item has-icon ' + (active ? 'active' : '') + '" role="button" tabindex="0"'
-          + (active ? ' aria-current="page"' : '') + ' title="' + PANEL.esc(label) + '"'
-          + ' aria-label="' + PANEL.esc(label) + '"'
-          + ' onclick="PANEL.openPage(\'' + id + '\')">'
-          + '<span class="icon" aria-hidden="true"><svg class="ico"><use href="#i-' + icon + '"></use></svg></span>'
-          + '<span class="nav-sub-label">' + PANEL.esc(label) + '</span></div>';
-      }
-      sub.innerHTML = item('logs', '项目日志', 'filetext') + item('napcat_logs', 'NapCat 日志', 'paw');
-    }
   },
   mounted: {
     dashboard: function () { PANEL.startPoll(PANEL.refreshStatusParts, 10000); },
@@ -238,7 +233,7 @@ PANEL.hooks = {
         });
       }
     },
-    settings: function () { bindSettingsInputs(); }
+    settings: function () { bindSettingsInputs(); bindDebugPanel(); }
   },
   save: {
     config: function (btn) { PANEL.saveConfig(btn, false); },
@@ -308,10 +303,69 @@ function loadPlugins() {
   return _pluginsReq;
 }
 
+/* ---------------- 设置页：调试发送（群聊/私聊） ---------------- */
+function bindDebugPanel() {
+  const btn = PANEL.$('dbgSendBtn');
+  if (!btn || btn._bound) return;
+  btn._bound = true;
+  const modeEl = PANEL.$('dbgMode');
+  const targetEl = PANEL.$('dbgTarget');
+  const textEl = PANEL.$('dbgText');
+  const resEl = PANEL.$('dbgResult');
+  const channelEl = PANEL.$('dbgChannel');
+
+  function syncMode() {
+    if (!modeEl || !targetEl) return;
+    const group = modeEl.value === 'group';
+    targetEl.setAttribute('list', group ? 'dbgGroupList' : 'dbgUserList');
+    targetEl.placeholder = (group ? targetEl.dataset.phGroup : targetEl.dataset.phPrivate) || '';
+  }
+  if (modeEl) { modeEl.addEventListener('change', syncMode); syncMode(); }
+
+  function show(msg, kind) {
+    if (!resEl) return;
+    resEl.textContent = msg;
+    resEl.style.color = kind === 'ok' ? 'var(--color-success)' :
+      (kind === 'err' ? 'var(--color-danger)' : 'var(--text-secondary)');
+  }
+
+  btn.addEventListener('click', async function () {
+    const mode = modeEl ? modeEl.value : 'group';
+    const target = (targetEl ? targetEl.value : '').trim();
+    const text = textEl ? textEl.value : '';
+    if (!target) { show('请先填写目标', 'err'); if (targetEl) targetEl.focus(); return; }
+    if (!text.trim()) { show('发送内容不能为空', 'err'); if (textEl) textEl.focus(); return; }
+    btn.disabled = true;
+    show('发送中…', '');
+    try {
+      const d = await PANEL.api(BASE + '/debug-send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: mode, target: target, text: text,
+                               channel: channelEl ? channelEl.value : 'auto' })
+      });
+      if (d && d.ok) {
+        show('✓ 已发送' + (d.message_id ? '（message_id: ' + d.message_id + '）' : ''), 'ok');
+        PANEL.toast('调试消息已发送', 'success');
+      } else {
+        const msg = (d && (d.error || d.message)) || '发送失败';
+        show('✗ ' + msg, 'err');
+        PANEL.toast('发送失败：' + msg, 'error');
+      }
+    } catch (e) {
+      const msg = (e && e.message) || String(e);
+      show('✗ ' + msg, 'err');
+      PANEL.toast('发送失败：' + msg, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
 /* ---------------- 设置页（主人 QQ / 管理员 QQ） ---------------- */
 /* 输入框 → 脏值标记（切页/刷新前会拦一下，与插件配置/群组开关同一套保护） */
 function bindSettingsInputs() {
-  ['setMasterQQ', 'setAdmins'].forEach(function (id) {
+  ['setMasterQQ', 'setAdmins', 'setOfficialSecret', 'setActiveGroups'].forEach(function (id) {
     const el = PANEL.$(id);
     if (!el || el._bound) return;
     el._bound = true;
@@ -336,10 +390,17 @@ PANEL.saveSettings = async function (btn) {
   if (!masterEl) return;
   const master = splitQQList(masterEl.value);
   const admins = splitQQList(adminsEl ? adminsEl.value : '');
+  const secretEl = PANEL.$('setOfficialSecret');
+  const activeEl = PANEL.$('setActiveGroups');
+  const payload = { master: master, admins: admins };
+  if (secretEl) payload.official_secret = String(secretEl.value || '').trim();
+  if (activeEl) payload.active_groups = splitQQList(activeEl.value);
   if (!master.length) { PANEL.toast('主人 QQ 至少填一个', 'error'); masterEl.focus(); return; }
-  const bad = master.concat(admins).filter(function (q) { return !/^\d{5,12}$/.test(q); });
+  /* QQ 号是 5~12 位数字；官方机器人是 openid（字母数字-_）。这里只做粗筛，
+     精确规则（NapCat 实例必须纯数字 QQ）由服务端再校验一次。 */
+  const bad = master.concat(admins).filter(function (q) { return !/^[0-9A-Za-z_-]{5,64}$/.test(q); });
   if (bad.length) {
-    PANEL.toast('不是合法 QQ 号：' + bad.slice(0, 3).join('、') + (bad.length > 3 ? '…' : ''), 'error');
+    PANEL.toast('不是合法 QQ 号 / openid：' + bad.slice(0, 3).join('、') + (bad.length > 3 ? '…' : ''), 'error');
     return;
   }
   const old = btn ? btn.innerHTML : '';
@@ -348,7 +409,7 @@ PANEL.saveSettings = async function (btn) {
     const d = await PANEL.api(BASE + '/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ master: master, admins: admins })
+      body: JSON.stringify(payload)
     });
     if (!d || !d.ok) {
       const fe = (d && d.field_errors) || {};
@@ -365,12 +426,172 @@ PANEL.saveSettings = async function (btn) {
   }
 };
 
+
+/* ==========================================================================
+   ④ 群聊 / 消息库：页面内交互（2026-11-30）
+   群聊管理 = 纯前端过滤（数据已在页面上）；消息库 = 服务端游标分页。
+   行 HTML 与 web/ui_pages.py 里的 _store_msg_row/_store_send_row 保持一致。
+   ========================================================================== */
+/* ---------------- 群聊管理：搜索 + 只看未加入 ---------------- */
+function bindGroupsFilter() {
+  const list = PANEL.$('gxList');
+  if (!list || list._bound) return;
+  list._bound = true;
+  const q = PANEL.$('gxSearch'), miss = PANEL.$('gxMissing');
+  const cnt = PANEL.$('gxCount'), emptyEl = PANEL.$('gxEmpty');
+  const rows = Array.prototype.slice.call(list.querySelectorAll('.gx-row'));
+  function apply() {
+    const kw = ((q && q.value) || '').trim().toLowerCase();
+    const onlyMiss = !!(miss && miss.checked);
+    let n = 0;
+    rows.forEach(function (r) {
+      const name = (r.dataset.name || '').toLowerCase();
+      const gid = r.dataset.gid || '';
+      const hit = (!kw || name.indexOf(kw) >= 0 || gid.indexOf(kw) >= 0)
+        && (!onlyMiss || r.dataset.missing === '1');
+      r.hidden = !hit;
+      if (hit) n++;
+    });
+    if (cnt) cnt.textContent = (kw || onlyMiss) ? (n + ' / ' + rows.length + ' 个群') : (rows.length + ' 个群');
+    if (emptyEl) emptyEl.hidden = n > 0;
+  }
+  if (q) q.addEventListener('input', apply);
+  if (miss) miss.addEventListener('change', apply);
+  apply();
+}
+PANEL.hooks.mounted.groups = bindGroupsFilter;
+
+/* ---------------- 消息库：筛选 + 加载更多 ---------------- */
+function stTs(v) { return String(v || 0); }
+function stNames() {
+  const bar = document.querySelector('.st-bar[data-st-names]');
+  try { return JSON.parse((bar && bar.dataset.stNames) || '{}') || {}; } catch (e) { return {}; }
+}
+function stEsc(v) {
+  return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function stFmt(ts) {
+  const d = new Date(Number(ts || 0) * 1000);
+  const p = function (n) { return (n < 10 ? '0' : '') + n; };
+  return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+function stSidCell(sid, names) {
+  const s = String(sid || '');
+  const gid = s.indexOf(':') >= 0 ? s.split(':').pop() : s;
+  const nm = names[gid] || '';
+  return nm ? '<span class="st-name">' + stEsc(nm) + '</span><span class="st-sid">' + stEsc(gid) + '</span>'
+            : '<span class="st-name">' + stEsc(gid || s) + '</span>';
+}
+function stMsgRow(m, names) {
+  let text = (m.text_norm || '').replace(/\n/g, ' ').replace(/^\s+|\s+$/g, '');
+  if (text.length > 80) text = text.slice(0, 80) + '…';
+  const body = text ? stEsc(text) : '<span class="st-empty">（无文本）</span>';
+  const uid = String(m.uid || '-').split(':').pop();
+  return '<tr data-ts="' + stTs(m.created_at) + '">'
+    + '<td class="st-time">' + stFmt(m.created_at) + '</td>'
+    + '<td class="st-sid-cell">' + stSidCell(m.sid, names) + '</td>'
+    + '<td class="st-time">' + stEsc(uid) + '</td>'
+    + '<td><span class="st-kind">' + stEsc(m.modality || 'text') + '</span></td>'
+    + '<td class="st-text">' + body + '</td>'
+    + '<td class="st-time">' + stEsc(m.primary_transport || '-') + '</td></tr>';
+}
+function stSendRow(x) {
+  const stt = x.status || 'queued';
+  const cls = { sent: 'success', failed: 'danger', queued: 'warning' }[stt] || 'info';
+  let detail = x.error || x.segments || '';
+  if (detail.length > 90) detail = detail.slice(0, 90) + '…';
+  return '<tr data-ts="' + stTs(x.created_at) + '">'
+    + '<td class="st-time">' + stFmt(x.created_at) + '</td>'
+    + '<td class="st-time">' + stEsc(x.transport || '-') + '</td>'
+    + '<td class="st-time">' + stEsc(x.target || '-') + '</td>'
+    + '<td><span class="el-tag ' + cls + '">' + stEsc(stt) + '</span></td>'
+    + '<td class="st-text mono">' + stEsc(detail) + '</td></tr>';
+}
+async function loadStore(kind, reset) {
+  const isMsg = kind === 'messages';
+  const body = PANEL.$(isMsg ? 'stMsgBody' : 'stSendBody');
+  if (!body) return;
+  const btn = PANEL.$(isMsg ? 'stMsgMore' : 'stSendMore');
+  const names = stNames();
+  let qs = '?limit=50';
+  if (isMsg) {
+    const sid = (PANEL.$('stMsgSid') || {}).value || '';
+    const kd = (PANEL.$('stMsgKind') || {}).value || '';
+    const q = (PANEL.$('stMsgQ') || {}).value || '';
+    if (sid) qs += '&sid=' + encodeURIComponent(sid);
+    if (kd) qs += '&kind=' + encodeURIComponent(kd);
+    if (q.trim()) qs += '&q=' + encodeURIComponent(q.trim());
+  } else {
+    const stt = (PANEL.$('stSendStatus') || {}).value || '';
+    if (stt) qs += '&status=' + encodeURIComponent(stt);
+  }
+  if (!reset) {
+    const rows = body.querySelectorAll('tr[data-ts]');
+    if (rows.length) qs += '&before=' + rows[rows.length - 1].dataset.ts;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = '加载中…'; }
+  try {
+    const d = await PANEL.api(BASE + '/store/' + kind + qs);
+    if (!d || !d.ok) throw new Error((d && d.error) || '读取失败');
+    const rows = (d.data && d.data.rows) || [];
+    const html = rows.map(function (r) { return isMsg ? stMsgRow(r, names) : stSendRow(r); }).join('');
+    if (reset) body.innerHTML = html || '<tr><td colspan="' + (isMsg ? 6 : 5) + '"><div class="st-empty" style="padding:16px;text-align:center">没有匹配的记录</div></td></tr>';
+    else if (html) body.insertAdjacentHTML('beforeend', html);
+    const more = !!(d.data && d.data.has_more);
+    if (btn) { btn.disabled = !more; btn.textContent = more ? '加载更多' : '没有更多了'; }
+  } catch (e) {
+    PANEL.toast('读取失败：' + (e.message || e), 'error');
+    if (btn) { btn.disabled = false; btn.textContent = '加载更多'; }
+  }
+}
+PANEL.hooks.mounted.store = function () {
+  ['stMsgSid', 'stMsgKind'].forEach(function (id) {
+    const el = PANEL.$(id); if (el && !el._bound) { el._bound = true; el.addEventListener('change', function () { loadStore('messages', true); }); }
+  });
+  const q = PANEL.$('stMsgQ');
+  if (q && !q._bound) {
+    q._bound = true;
+    let t = 0;
+    q.addEventListener('input', function () { clearTimeout(t); t = setTimeout(function () { loadStore('messages', true); }, 350); });
+  }
+  const stt = PANEL.$('stSendStatus');
+  if (stt && !stt._bound) { stt._bound = true; stt.addEventListener('change', function () { loadStore('sends', true); }); }
+  const bm = PANEL.$('stMsgMore'), bs = PANEL.$('stSendMore');
+  if (bm && !bm._bound) { bm._bound = true; bm.addEventListener('click', function () { loadStore('messages', false); }); }
+  if (bs && !bs._bound) { bs._bound = true; bs.addEventListener('click', function () { loadStore('sends', false); }); }
+  /* 概览卡里的「只看失败」 */
+  const fail = document.querySelector('[data-store-filter="failed"]');
+  if (fail && !fail._bound) {
+    fail._bound = true;
+    fail.addEventListener('click', function (e) {
+      e.preventDefault();
+      const sel = PANEL.$('stSendStatus');
+      if (sel) { sel.value = 'failed'; loadStore('sends', true); }
+      const card = document.getElementById('stSendBody');
+      if (card) card.closest('.card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
+};
+
 PANEL.start();
 </script>
 <script>
 /* 兜底：共用外壳没加载成功时页面会是一片空白 —— 与其留白，不如说清楚怎么修。
    （2026-10-10 真踩过：nginx 缺 mime.types → panel.js 以 application/octet-stream
      下发 → 浏览器拒绝执行 → 远程访问空白页，而本机直连一切正常。） */
+/* 群详情页「通道模式」下拉：每群独立，改完即时保存到实例 GROUP_CHANNEL_MODE */
+document.addEventListener('change', function (e) {
+  const el = e.target;
+  if (!el || !el.id || el.id !== 'chanModeSel') return;
+  const gid = el.getAttribute('data-gid');
+  if (!gid) return;
+  post(BASE + '/channel-mode', { group_id: gid, mode: el.value }).then(function (d) {
+    if (d && d.ok) { PANEL.toast('通道模式已设为：' + el.value + '（约 30 秒内生效）', 'success'); }
+    else { PANEL.toast('保存失败：' + err(d), 'error'); }
+  }).catch(function () { PANEL.toast('保存失败：接口不可用', 'error'); });
+});
+
 window.addEventListener('load', function () {
   if (window.PANEL) return;
   document.body.insertAdjacentHTML('afterbegin',

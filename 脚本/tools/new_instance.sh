@@ -15,11 +15,11 @@
 #
 # 用法示例：
 #   tools/new_instance.sh --qq 123456789 --name 凛紫 \
-#       --napcat-domain linzi.xn--kivt1l.online \
-#       --panel-domain  linzi-bot.xn--kivt1l.online
+#       --napcat-domain linzi.bdlxx.com \
+#       --panel-domain  linzi-bot.bdlxx.com
 #
 #   # 单个域名同时挂 NapCat（根）与面板（/panel/）：
-#   tools/new_instance.sh --qq ... --name ... --napcat-domain linzi.xn--kivt1l.online --panel-path /panel
+#   tools/new_instance.sh --qq ... --name ... --napcat-domain linzi.bdlxx.com --panel-path /panel
 #
 #   # 只准备实例（不碰宿主机）：
 #   tools/new_instance.sh --qq ... --name ... --skip-napcat --skip-nginx --skip-systemd
@@ -82,6 +82,10 @@ usage() {
     echo "  --webui-token <字符串>   NapCat WebUI 登录密码（默认沿用源实例的 token）"
     echo "  --napcat-dir <目录>      NapCat 数据目录（默认 /root/napcat<N>）"
     echo "  --container <名字>       容器名（默认 napcat<N>）"
+    echo "  --mode <napcat|official|dual>  发布版本（默认 napcat：普通QQ版；official：官方QQ版；dual：合并版）"
+    echo "  --app-id <AppID>         官方机器人 AppID（official/dual 必填）"
+    echo "  --app-secret <Secret>    官方机器人 AppSecret（official/dual 必填）"
+    echo "  --primary-groups <群号[,群号]>  合并版：官方主源群（逗号分隔）"
     echo "  --skip-napcat|--skip-nginx|--skip-systemd|--skip-plugins|--skip-panel"
     echo "  --force                  实例目录已存在时也继续（覆盖配置）"
     echo "  --dry-run                只打印将要做什么"
@@ -103,6 +107,10 @@ while [ $# -gt 0 ]; do
         --napcat-dir) NAP_DIR="${2:-}"; shift 2 ;;
         --container) NAP_CONTAINER="${2:-}"; shift 2 ;;
         --screen) SCREEN_NAME="${2:-}"; shift 2 ;;
+        --mode) MODE="${2:-}"; shift 2 ;;
+        --app-id) APP_ID="${2:-}"; shift 2 ;;
+        --app-secret) APP_SECRET="${2:-}"; shift 2 ;;
+        --primary-groups) PRIMARY_GROUPS="${2:-}"; shift 2 ;;
         --skip-napcat) SKIP_NAP=1; shift ;;
         --skip-nginx) SKIP_NGINX=1; shift ;;
         --skip-systemd) SKIP_SYSTEMD=1; shift ;;
@@ -119,6 +127,19 @@ done
 [ -n "$NAME" ] || { usage; die "--name 必填"; }
 case "$QQ" in ''|*[!0-9]*) die "--qq 必须是纯数字" ;; esac
 SOURCE_QQ="${SOURCE_QQ:-740979632}"
+MODE="${MODE:-napcat}"
+case "$MODE" in
+    napcat|official|dual) ;;
+    *) die "--mode 只能是 napcat / official / dual" ;;
+esac
+if [ "$MODE" != "napcat" ]; then
+    [ -n "$APP_ID" ] || die "$MODE 模式需要 --app-id"
+    [ -n "$APP_SECRET" ] || die "$MODE 模式需要 --app-secret"
+fi
+if [ "$MODE" = "official" ]; then
+    SKIP_NAP=1
+    SKIP_NGINX=1   # 官方版没有 NapCat WebUI；面板域名请另行配置
+fi
 
 # ───────────────────────── 主机侧执行（沙箱 → 宿主机） ─────────────────────────
 HOST_MODE=""
@@ -241,6 +262,10 @@ if [ "$DRY_RUN" = 0 ] && [ -d "$INST_DIR/venv" ]; then
     done
     sed -i "s#$SRC_DIR/venv#$INST_DIR/venv#g" "$INST_DIR/venv/pyvenv.cfg" 2>/dev/null
 fi
+if [ "$MODE" = "official" ]; then
+    run cp "$REPO_ROOT/qqbot_main.py" "$INST_DIR/main.py"
+    info "官方版入口：qqbot_main.py → main.py"
+fi
 run mkdir -p "$INST_DIR/data" "$INST_DIR/plugins/data"
 ok "代码已就位"
 
@@ -251,10 +276,10 @@ if [ "$DRY_RUN" = 1 ]; then
 else
 CACHE_HOST=""
 [ "$SKIP_NAP" = 1 ] || CACHE_HOST="$NAP_DIR/cache/images"
-python3 - "$SRC_DIR" "$INST_DIR" "$QQ" "$NAME" "$MASTER_QQ" "$HTTP_PORT" "$ACCESS_TOKEN" "$WS_TOKEN" "$CACHE_HOST" <<'PY'
+python3 - "$SRC_DIR" "$INST_DIR" "$QQ" "$NAME" "$MASTER_QQ" "$HTTP_PORT" "$ACCESS_TOKEN" "$WS_TOKEN" "$CACHE_HOST" "$MODE" "$APP_ID" "$APP_SECRET" "$PRIMARY_GROUPS" <<'PY'
 import json, os, shutil, sys
 
-src, dst, qq, name, masters, http_port, token, ws_token, cache_host = sys.argv[1:10]
+src, dst, qq, name, masters, http_port, token, ws_token, cache_host, mode, app_id, app_secret, primary = sys.argv[1:14]
 src_cfg = json.load(open(os.path.join(src, 'config.json'), encoding='utf-8'))
 master_list = [int(x) if x.strip().isdigit() else x.strip() for x in masters.split(',') if x.strip()]
 
@@ -274,6 +299,19 @@ for k in ("52api_key", "52api_secret"):          # 沿用源实例（死配置�
 # 新实例（/root/napcat3 …）解析核心写盘的目录才会和发送给容器的路径对上
 if cache_host:
     cfg["NAPCAT_CACHE_HOST"] = cache_host
+# ── 发布版本（普通QQ版 / 官方QQ版 / 合并版）──
+if mode == 'official':
+    cfg['PLATFORM'] = 'qq_official'
+    cfg['TRANSPORTS'] = ['official']
+elif mode == 'dual':
+    cfg['TRANSPORTS'] = ['napcat', 'official']
+else:
+    cfg['TRANSPORTS'] = ['napcat']
+if mode in ('official', 'dual'):
+    cfg['QQ_APP_ID'] = app_id
+    cfg['QQ_APP_SECRET'] = app_secret
+    if primary:
+        cfg['PRIMARY_GROUPS'] = [x.strip() for x in primary.split(',') if x.strip()]
 with open(os.path.join(dst, 'config.json'), 'w', encoding='utf-8') as f:
     json.dump(cfg, f, ensure_ascii=False, indent=2)
     f.write('\n')
@@ -350,15 +388,22 @@ else
 mkdir -p "$REGISTRY_DIR"
 {
     echo "INST_QQ=\"$QQ\""
-    echo "INST_CONTAINER=\"$NAP_CONTAINER\""
+    echo "INST_MODE=\"$MODE\""
     echo "INST_PROJECT_DIR=\"$INST_DIR\""
-    echo "INST_NAP_DIR=\"$NAP_DIR\""
     echo "INST_SCREEN=\"$SCREEN_NAME\""
-    echo "INST_HTTP=\"http://127.0.0.1:$HTTP_PORT\""
-    echo "INST_WS=\"ws://127.0.0.1:$WS_PORT\""
-    echo "INST_TOKEN=\"$ACCESS_TOKEN\""
     echo "INST_BOT_NAME=\"$NAME\""
-    echo "INST_NAPCAT_WEBUI=\"$WEBUI_URL\""
+    if [ "$MODE" != "official" ]; then
+        echo "INST_CONTAINER=\"$NAP_CONTAINER\""
+        echo "INST_NAP_DIR=\"$NAP_DIR\""
+        echo "INST_HTTP=\"http://127.0.0.1:$HTTP_PORT\""
+        echo "INST_WS=\"ws://127.0.0.1:$WS_PORT\""
+        echo "INST_TOKEN=\"$ACCESS_TOKEN\""
+        echo "INST_NAPCAT_WEBUI=\"$WEBUI_URL\""
+    fi
+    if [ "$MODE" = "official" ]; then
+        echo "INST_PLATFORM=\"qq_official\""
+        echo "INST_APP_ID=\"$APP_ID\""
+    fi
 } > "$REG_FILE"
 ok "已写 $REG_FILE"
 fi
@@ -554,7 +599,7 @@ EOF
         cat <<EOF
 }
 EOF
-        # 独立面板域名（与 bot.xn--kivt1l.online 同构）
+        # 独立面板域名（与 bot.bdlxx.com 同构）
         if [ -n "$PANEL_DOMAIN" ]; then
             cat <<EOF
 
@@ -643,5 +688,10 @@ echo "  实例：$NAME（QQ $QQ）→ $INST_DIR"
 [ -n "$NAP_DOMAIN" ] && echo "  WebUI：https://$NAP_DOMAIN/（首次需扫码登录）"
 [ -n "$PANEL_DOMAIN" ] && echo "  面板 ：https://$PANEL_DOMAIN/?bot=$QQ"
 [ -z "$PANEL_DOMAIN" ] && [ -n "$PANEL_PATH" ] && echo "  面板 ：https://$NAP_DOMAIN${PANEL_PATH}/?bot=$QQ"
-echo "  NapCat：容器 $NAP_CONTAINER，目录 $NAP_DIR，HTTP 127.0.0.1:$HTTP_PORT，WS 127.0.0.1:$WS_PORT"
+if [ "$MODE" = "official" ]; then
+    echo "  官方版：AppID $APP_ID（无 NapCat 容器；在群里 @ 机器人发「/绑定群号」完成绑定）"
+else
+    echo "  NapCat：容器 $NAP_CONTAINER，目录 $NAP_DIR，HTTP 127.0.0.1:$HTTP_PORT，WS 127.0.0.1:$WS_PORT"
+fi
+echo "  发布版：$MODE（普通QQ版=napcat / 官方QQ版=official / 合并版=dual）"
 echo "  管理 ：systemctl {status|restart} mybot-bot-$QQ.service"

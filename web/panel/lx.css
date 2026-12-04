@@ -1,0 +1,196 @@
+/* ==========================================================================
+   Linux 面板的页面级样式（2026-11-30 起）
+   为什么单独一份：panel.css 是"外壳"（侧栏/顶栏/卡片/配色/主题），改它风险大；
+   页面内的布局（仪表盘、群聊、消息库、日志、设置）放这里，按页面前缀命名，互不干扰。
+   Windows 独立版 2026-11-24 起停止维护，这份文件只服务 Linux 面板。
+   ========================================================================== */
+
+/* ---------------- 仪表盘：一张卡一个指标 ---------------- */
+.dash-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+  gap:16px;margin-bottom:16px}
+.dash-kpi{
+  background:var(--bg-card);border:1px solid var(--border-light);border-radius:var(--radius-lg);
+  box-shadow:var(--shadow-card);padding:15px 18px 14px;
+  display:flex;flex-direction:column;min-height:118px;min-width:0;
+}
+.dash-kpi .k-top{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text-secondary)}
+.dash-kpi .k-top .ico{color:var(--text-secondary);opacity:.95}
+.dash-kpi .k-val{font-size:22px;font-weight:700;line-height:1.25;margin-top:10px;
+  letter-spacing:-.01em;font-variant-numeric:tabular-nums;color:var(--text-primary)}
+.dash-kpi .k-val .k-sub{font-size:12px;font-weight:400;color:var(--text-secondary);letter-spacing:0}
+.dash-kpi .k-meta{margin-top:4px;font-size:12px;color:var(--text-secondary);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dash-kpi .k-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  margin-top:auto;padding-top:10px;min-height:26px}
+.dash-kpi .k-extra{font-size:12px;color:var(--text-secondary);white-space:nowrap}
+.dash-kpi .k-link{font-size:12px;color:var(--color-primary);display:inline-flex;
+  align-items:center;gap:4px;text-decoration:none}
+.dash-kpi .k-link:hover{text-decoration:underline}
+/* 卡片里的迷你按钮（重启 / 打开面板）压到 24px，不与数值抢高度 */
+.dash-kpi .k-foot .btn{padding:2px 9px;font-size:12px;border-radius:6px;line-height:1.5}
+
+/* 系统信息：两列定义列表（每条只有一个值，用表格是纯浪费） */
+.dash-dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 32px;margin:0}
+.dash-dl>div{display:flex;gap:14px;padding:9px 0;border-top:1px solid var(--border-light);min-width:0}
+.dash-dl>div:nth-child(-n+2){border-top:0;padding-top:0}
+.dash-dl dt{flex:0 0 84px;font-size:12px;color:var(--text-secondary)}
+.dash-dl dd{margin:0;font-size:13px;color:var(--text-regular);min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+
+@media (max-width:900px){
+  .dash-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .dash-kpi{min-height:0;padding:13px 14px}
+}
+@media (max-width:640px){
+  .dash-kpis{grid-template-columns:minmax(0,1fr)}
+  .dash-dl{grid-template-columns:minmax(0,1fr)}
+  .dash-dl>div:nth-child(2){border-top:1px solid var(--border-light);padding-top:9px}
+}
+
+/* ---------------- 群聊管理：紧凑列表 + 搜索（2026-11-30） ---------------- */
+.gx-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.gx-search{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;
+  border:1px solid var(--border-color);border-radius:var(--radius);background:var(--bg-input);
+  color:var(--text-secondary);min-width:220px}
+.gx-search input{border:0;background:none;outline:none;font:inherit;font-size:13px;
+  color:var(--text-primary);width:100%}
+.gx-search input::placeholder{color:var(--text-secondary)}
+.gx-filter{display:inline-flex;align-items:center;gap:6px;font-size:12px;
+  color:var(--text-regular);cursor:pointer;white-space:nowrap}
+.gx-filter input{accent-color:var(--color-primary)}
+.gx-hint,.gx-count{font-size:12px;color:var(--text-secondary)}
+.gx-list{border-top:1px solid var(--border-light);margin-top:2px}
+.gx-row{display:grid;grid-template-columns:28px minmax(0,1fr) 134px 92px 16px;
+  align-items:center;gap:12px;padding:8px 6px;border-bottom:1px solid var(--border-light);
+  color:inherit;text-decoration:none;transition:background-color .14s var(--ease)}
+.gx-row:hover{background:var(--bg-hover)}
+/* display:grid 会压过 UA 的 [hidden]{display:none}，必须显式写一条 */
+.gx-row[hidden]{display:none!important}
+.gx-row:focus-visible{outline:none;box-shadow:var(--focus-ring);border-radius:var(--radius-sm)}
+.gx-av{width:28px;height:28px;border-radius:50%;object-fit:cover;background:var(--bg-input);
+  display:block;flex:none}
+.gx-av-ph{background:var(--bg-input);box-shadow:inset 0 0 0 1px var(--border-light)}
+.gx-main{display:flex;align-items:baseline;gap:8px;min-width:0}
+.gx-name{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;min-width:0}
+.gx-id{font-size:11.5px;color:var(--text-secondary);font-family:var(--font-mono);
+  white-space:nowrap;flex:none;opacity:.85}
+.gx-tags{display:flex;gap:4px;justify-content:flex-end;overflow:hidden}
+.gx-meta{font-size:12px;color:var(--text-secondary);white-space:nowrap;text-align:end}
+.gx-arrow{color:var(--text-secondary);display:flex;justify-content:flex-end}
+.gx-empty{padding:28px;text-align:center;color:var(--text-secondary);font-size:13px}
+.gx-note{font-size:13px;color:var(--text-secondary);line-height:1.8}
+.gx-note code{font-family:var(--font-mono);font-size:12px;background:var(--bg-input);
+  padding:1px 5px;border-radius:4px}
+@media (max-width:820px){
+  .gx-row{grid-template-columns:28px minmax(0,1fr) auto 16px}
+  .gx-id,.gx-meta{display:none}
+  .gx-search{min-width:0;flex:1 1 140px}
+}
+
+/* ---------------- 消息库：筛选条 + 分页（2026-11-30） ---------------- */
+.st-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.st-sel{height:32px;border:1px solid var(--border-color);border-radius:var(--radius);
+  background:var(--bg-input);color:var(--text-primary);padding:0 8px;font-size:13px;
+  font-family:inherit;max-width:220px}
+.st-sel:focus{outline:none;border-color:var(--color-primary-light);box-shadow:var(--focus-ring)}
+.st-hint,.st-total{font-size:12px;color:var(--text-secondary)}
+.st-wrap{max-height:calc(100vh - 430px);min-height:220px;overflow:auto}
+.st-table td{font-size:12.5px;padding-top:9px;padding-bottom:9px}
+.st-time{color:var(--text-secondary);font-family:var(--font-mono);font-size:12px;white-space:nowrap}
+.st-kind{display:inline-block;padding:1px 7px;border-radius:6px;background:var(--bg-active);
+  color:var(--color-primary);font-size:11.5px;font-family:var(--font-mono)}
+.st-text{max-width:560px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st-sid-cell{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.st-name{font-weight:500}
+.st-sid{font-size:11px;color:var(--text-secondary);font-family:var(--font-mono);margin-inline-start:6px}
+.st-empty{color:var(--text-secondary)}
+.st-more{display:flex;justify-content:center;padding-top:12px}
+@media (max-width:820px){
+  .st-wrap{max-height:60vh}
+  .st-text{max-width:200px}
+}
+
+/* ---------------- 日志查看器：跟随主题 + 对比度（2026-11-30） ----------------
+   原来是一块 #1e1e1e 的黑底，时间戳 #6a737d 对它只有 3.0:1（低于 AA 4.5:1）。
+   现在浅色主题用浅色代码面板、深色主题用深色面板，时间戳用次要文字色。 */
+.log-viewer{background:var(--bg-input);color:var(--text-regular);
+  border:1px solid var(--border-light);border-radius:var(--radius)}
+.log-viewer .log-ts{color:var(--text-secondary)}
+.log-viewer .recv{color:#0F5F73}
+.log-viewer .send{color:#116B33}
+.log-viewer .warn{color:#92400E}
+.log-viewer .error{color:#B91C1C}
+.log-viewer .debug{color:#5F6C86;font-style:italic}
+[data-theme="dark"] .log-viewer{background:#0F1729;color:#C3CAD9;border-color:var(--border-color)}
+[data-theme="dark"] .log-viewer .log-ts{color:#8593AE}
+[data-theme="dark"] .log-viewer .recv{color:#7DD3FC}
+[data-theme="dark"] .log-viewer .send{color:#86EFAC}
+[data-theme="dark"] .log-viewer .warn{color:#FCD34D}
+[data-theme="dark"] .log-viewer .error{color:#FCA5A5}
+[data-theme="dark"] .log-viewer .debug{color:#8593AE}
+.log-search{display:inline-flex;align-items:center;height:32px;padding:0 10px;
+  border:1px solid var(--border-color);border-radius:var(--radius);background:var(--bg-input);
+  min-width:180px}
+.log-search input{border:0;background:none;outline:none;font:inherit;font-size:13px;
+  color:var(--text-primary);width:100%}
+
+/* ---------------- 设置页：分区表单（2026-11-30） ---------------- */
+.set-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 24px;align-items:start}
+.set-grid .cf-field{margin:0}
+.set-grid .cf-field textarea{min-height:96px;font-family:var(--font-mono);font-size:12.5px}
+.set-note{margin-top:12px;padding:9px 12px;border-radius:var(--radius);background:var(--bg-input);
+  border:1px solid var(--border-light);font-size:12px;color:var(--text-secondary);line-height:1.6}
+.dbg-grid{display:grid;grid-template-columns:150px 150px minmax(0,1fr);gap:16px}
+.dbg-grid:has(> .cf-field:nth-child(2):last-of-type){grid-template-columns:1fr 1fr}
+.dbg-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px}
+@media (max-width:900px){
+  .set-grid{grid-template-columns:minmax(0,1fr)}
+  .dbg-grid{grid-template-columns:minmax(0,1fr)}
+}
+
+/* ---------------- 插件配置里的开关（2026-11-30 用户要求） ----------------
+   配置表单的布尔项原来是原生勾选框 + 「已开启/已关闭」文字，和「群聊管理」里的
+   开关不是一个样子。这里把 `.cf-check` 里的 checkbox 纯 CSS 做成滑块（DOM 不动，
+   取值/回填/脏值逻辑完全不变），尺寸与 `panel.css` 的 .el-switch 一致（40×20 / 16px 圆点）。 */
+.cf-check input[type=checkbox]{
+  -webkit-appearance:none;appearance:none;
+  width:40px;height:20px;margin:0;border-radius:999px;flex:none;position:relative;
+  background:var(--border-color);cursor:pointer;
+  transition:background-color .16s var(--ease);
+}
+.cf-check input[type=checkbox]::after{
+  content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;
+  background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);
+  transition:transform .16s var(--ease);
+}
+.cf-check input[type=checkbox]:checked{background:var(--color-primary)}
+.cf-check input[type=checkbox]:checked::after{transform:translateX(20px)}
+.cf-check input[type=checkbox]:hover{border:0}
+.cf-check input[type=checkbox]:focus-visible{outline:none;box-shadow:var(--focus-ring)}
+.cf-check input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
+.cf-check:has(input:disabled){cursor:not-allowed}
+@media (prefers-reduced-motion:reduce){
+  .cf-check input[type=checkbox],.cf-check input[type=checkbox]::after{transition:none}
+}
+
+/* ---------------- 群聊管理：在群状态徽标（普通 / 官方，2026-12-01） ---------------- */
+.gx-in{display:inline-flex;align-items:center;justify-content:center;height:19px;
+  padding:0 6px;border-radius:5px;font-size:11px;font-weight:500;white-space:nowrap;
+  border:1px solid transparent}
+.gx-in.on{background:var(--color-success-soft);color:var(--color-success)}
+.gx-in.off{background:transparent;color:var(--text-secondary);
+  border:1px dashed var(--border-strong);opacity:.85}
+
+/* 群详情「通道模式」下拉 */
+.gd-select {
+  height: 32px;
+  min-width: 168px;
+  padding: 0 10px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 8px;
+  background: var(--bg, #fff);
+  color: var(--fg, #0f172a);
+  font-size: 13px;
+}
+.gd-row { display: flex; align-items: center; gap: 12px; }

@@ -38,6 +38,8 @@ package.json
 # 本地设置
 .claude/
 CLAUDE.md
+# 运维文档：含内网路径/主机名/邮箱地址，不入公开仓库
+邮箱推送用法.md
 
 # 运维重建/备份现场（含真实 token 与 docker inspect 输出，一律不入公开仓库）
 ops/napcat-upgrade-*/
@@ -55,6 +57,8 @@ ops/napcat-recreate-*/
 
 # 实例目录（<QQ>/：main.py、plugins、data、venv、napcat 等运行时副本）
 /[0-9][0-9]*/
+# QQ 官方机器人实例（非纯数字目录名，官方 AppID/AppSecret 只在实例 config.json）
+/qqbot/
 
 # 本地临时/scratch 目录（历史遗留，不入库）
 .tmp-*/
@@ -65,3 +69,14 @@ tts-venv/
 
 # 实例注册文件（含 NapCat 令牌，按机器生成，不入库）
 脚本/registry/
+
+# 掉线监控本地配置（含收件邮箱，不入公开仓库；脚本缺配置时回落到 notify.json 的 to）
+脚本/online_watch.json
+
+# ---- 本地开发环境（迁移包，不入库）----
+template_instance/
+private/
+dev/instance.env
+
+# 面板运行时缓存（群封面/头像，运行时生成，不入库）
+web/panel/covers/

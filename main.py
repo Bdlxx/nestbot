@@ -1,14 +1,23 @@
-import importlib
-import pkgutil
-import time
-import websocket
-import json
-import threading
-import sys
-import os
+"""NapCat 实例主程序（P0：组装器）。
+
+《主程序改造计划书》§10 P0：本文件只做组装 —— 加载插件链、装配 transport、注册信号处理。
+OneBot v11 的 WS 收发自 `transports/napcat.py`（原样从本文件抽出，行为不变）。
+
+回退：`main_legacy.py` 是抽出前的入口，保留一个版本；出问题时把实例的 `main.py`
+换回它即可（不依赖 `transports/`）。
+"""
+
 import argparse
+import importlib
+import json
+import os
+import pkgutil
+import signal as _signal
+import sys
+import time
+
 import plugins
-import utils.ws
+from transports.napcat import NapcatTransport
 
 # ====== 命令行参数（机器人昵称 + QQ，各插件直接调用 config 模块读取）======
 parser = argparse.ArgumentParser(description="NapCat 机器人")
@@ -188,7 +197,6 @@ def _init_nestbot():
 
 
 # ====== 配置热重载：Web 端保存后通过 SIGUSR1 通知各插件重新加载配置 ======
-import signal as _signal
 
 
 def _reload_plugins_config(signum, frame):
@@ -212,23 +220,10 @@ try:
 except Exception as e:
     print(f"[配置重载] 注册失败: {e}")
 
-def on_message(ws, message):
-    try:
-        event = json.loads(message)
-        if "echo" in event:
-            # 分发到已注册的 WS 回调（如 jm 撤回调度拿 message_id）
-            try:
-                from utils.api import handle_ws_echo
-                handle_ws_echo(event)
-            except Exception:
-                pass
-            # API 调用的响应 — 记录失败情况以便调试
-            status = event.get("status")
-            retcode = event.get("retcode")
-            if status != "ok" or retcode != 0:
-                print(f"[API响应] status={status}, retcode={retcode}, msg={event.get('message','')[:80]}")
-            return
 
+def handle_event(event):
+    """transport 送上来的 OneBot v11 事件：主程序内建功能 → 插件链 → 内置 NoneBot。"""
+    try:
         from utils.log import log, log_msg_event
 
         # 消息事件：NapCat 风格接收日志（不打印完整内容）
@@ -238,7 +233,7 @@ def on_message(ws, message):
         # ===== 面板登录（私聊指令）：主人/管理员 → 一次性免密链接（默认 45 秒、仅私聊发放） =====
         if event.get("post_type") == "message":
             _pl_cmd = str(_get_cfg("PANEL_LOGIN_COMMAND", "面板登录") or "面板登录").strip()
-            _pl_raw = (event.get("raw_message") or "").strip()
+            _pl_raw = (event.get("raw_message") or "").strip().lstrip("/／")
             if _pl_raw == _pl_cmd:
                 _pl_sender = event.get("user_id")
                 _pl_priv = event.get("message_type") == "private"
@@ -261,7 +256,7 @@ def on_message(ws, message):
                         send_message(event, "你还没有任何实例的管理权限（MASTER_QQ / ADMIN_QQ 都没有你）。")
                         return
                     _tok, _exp = _pt.issue(_pl_qq, _role, _allowed, _ttl)
-                    _base = str(_get_cfg("PANEL_PUBLIC_URL", "https://bot.xn--kivt1l.online") or "").rstrip("/")
+                    _base = str(_get_cfg("PANEL_PUBLIC_URL", "https://bot.bdlxx.com") or "").rstrip("/")
                     _link = f"{_base}/panel/#t={_tok}"
                     send_message(event, f"🔗 面板登录（{_ttl} 秒内有效，仅一次）：\n{_link}\n"
                                         f"打开即登录；过期就重新发「{_pl_cmd}」。")
@@ -275,7 +270,7 @@ def on_message(ws, message):
         if (event.get("post_type") == "message"
                 and event.get("message_type") == "private"
                 and _is_master(event.get("user_id"))):
-            raw = event.get("raw_message", "").strip()
+            raw = event.get("raw_message", "").strip().lstrip("/／")
             if raw == "命令表":
                 bot_name = _get_cfg("BOT_NAME", "羽笙")
                 table = build_command_table(bot_name=bot_name)
@@ -327,32 +322,64 @@ def on_message(ws, message):
         print(f"处理事件出错: {e}")
         traceback.print_exc()  # 输出完整堆栈
 
-def on_error(ws, error):
-    print(f"连接错误: {error}")
 
-def on_close(ws, close_status_code, close_msg):
-    print("连接已关闭")
-    utils.ws.ws = None  # 清空全局 WebSocket 对象
-
-def on_open(ws):
-    print("WebSocket 连接成功，等待事件...")
-    utils.ws.ws = ws  # 设置全局 WebSocket 对象
-
-if __name__ == "__main__":
+def main():
     _init_nestbot()
 
-    ws = websocket.WebSocketApp(WS_URL,
-                                on_open=on_open,
-                                on_message=on_message,
-                                on_error=on_error,
-                                on_close=on_close)
-    wst = threading.Thread(target=ws.run_forever, kwargs={"reconnect": 5})
-    wst.start()
+    # P1：本地消息库（只写不读；config.json 里 STORE.enabled=false 可整体旁路）
+    store = None
+    try:
+        from core.store import MessageStore
+        store = MessageStore.from_instance(os.path.dirname(os.path.abspath(__file__)))
+        if store is not None and not store.start():
+            store = None
+    except Exception as e:
+        print(f"[消息库] 初始化失败，已旁路（不影响消息处理）：{type(e).__name__}: {e}")
+        store = None
+
+    # P2/P3：TRANSPORTS 含 official 且本实例有官方凭据 → 双接入（同进程、沿用本实例 data）
+    transports_cfg = _get_cfg("TRANSPORTS", ["napcat"])
+    if isinstance(transports_cfg, str):
+        transports_cfg = [transports_cfg]
+    dual = ("official" in [str(t) for t in (transports_cfg or [])]
+            and bool(_get_cfg("QQ_APP_ID")) and bool(_get_cfg("QQ_APP_SECRET")))
+    if dual:
+        try:
+            from transports.dual import DualHost
+            host = DualHost(os.path.dirname(os.path.abspath(__file__)), handle_event,
+                            store=store, get_config=_get_cfg)
+            if host.start():
+                try:
+                    while True:
+                        time.sleep(1)
+                except KeyboardInterrupt:
+                    pass
+                finally:
+                    host.stop()
+                if store is not None:
+                    store.close()
+                if _nestbot is not None:
+                    _nestbot.stop()
+                return
+            print("[双接入] 启动失败，回落 NapCat-only")
+        except Exception as e:
+            import traceback
+            print(f"[双接入] 装配失败，回落 NapCat-only：{type(e).__name__}: {e}")
+            traceback.print_exc()
+
+    transport = NapcatTransport(WS_URL, handle_event, store=store)
+    transport.start()
 
     try:
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
-        ws.close()
+        transport.stop()
+        if store is not None:
+            store.close()
         if _nestbot is not None:
             _nestbot.stop()
+
+
+if __name__ == "__main__":
+    main()

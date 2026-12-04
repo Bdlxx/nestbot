@@ -51,7 +51,9 @@ def napcat_online_tag(nc):
 
 
 def napcat_restart_btn(nc, small=False):
-    """账号不在线才给重启按钮（在线时重启=自找麻烦）"""
+    """账号不在线才给重启按钮（在线时重启=自找麻烦）；官方机器人没有 NapCat，不显示"""
+    if nc and nc.get('platform') == 'qq_official':
+        return ''
     if nc and nc.get('online') is True:
         return ''
     style = ' style="margin-top:8px;padding:4px 10px;font-size:12px"' if small else ''
@@ -69,6 +71,12 @@ def napcat_webui_btn(nc, small=False):
 
 def napcat_desc(nc, fallback_qq=''):
     login = (nc or {}).get('login') or {}
+    if (nc or {}).get('platform') == 'qq_official':
+        if login.get('nickname'):
+            return f'{esc(login["nickname"])} · AppID {esc((nc or {}).get("qq") or fallback_qq or "")}'
+        if (nc or {}).get('error'):
+            return esc(nc['error'])
+        return 'AppID ' + esc((nc or {}).get('qq') or fallback_qq or '')
     if login.get('nickname'):
         return f'{esc(login["nickname"])} ({esc(login.get("user_id") or "")})'
     if (nc or {}).get('error'):
@@ -106,12 +114,40 @@ def icon_svg(symbol_id, size=None):
             f'<use href="#i-{esc(symbol_id)}"></use></svg>')
 
 
+def _ago(ts):
+    """时间戳 → "N 秒/分钟/小时前"（仪表盘官方通道心跳用）"""
+    try:
+        d = max(0, int(time.time() - float(ts)))
+    except Exception:
+        return '未知'
+    if d < 60:
+        return f'{d} 秒前'
+    if d < 3600:
+        return f'{d // 60} 分钟前'
+    return f'{d // 3600} 小时前'
+
+
 def _dashboard(ctx):
+    """仪表盘（2026-11-30 重排）：一张卡一个指标，卡内固定三段（标题 / 数值 / 元信息 + 底部动作）。
+
+    - 卡片等高：`.dash-kpi` 是 flex 列，底部动作 `margin-top:auto` 贴底，内容多少都不影响高度；
+    - 运行时长从底部表格提到第一张卡（原来要滚到底才看得到）；
+    - 系统信息改两列定义列表（表格每行只有一个值，纯浪费横向空间）；
+    - 保留轮询契约：`dashBotVal/dashBotDesc/dashNapcatVal/dashNapcatDesc/dashNapcatAction`
+      这几个 id 由 `/ui/status` 直接改文本，不能改名。
+    """
     info = ctx.get('info') or {}
     nc = ctx.get('napcat') or {}
+    official = (nc.get('platform') == 'qq_official') or bool(ctx.get('official'))
+    mode = ctx.get('mode') or ('official' if official else 'napcat')
+    mode_label = ctx.get('mode_label') or mode
+    offst = ctx.get('official_status') or {}
     plugins = ctx.get('plugins') or []
     group_count = ctx.get('group_count', 0)
     running = bool(info.get('running'))
+    nc_label = '官方机器人' if official else 'NapCat 账号'
+    nc_icon = 'bot' if official else 'paw'
+    mode_tag = {'dual': 'success', 'official': 'info'}.get(mode, 'warning')
 
     if plugins:
         chips = ''.join(
@@ -122,49 +158,77 @@ def _dashboard(ctx):
             + ('' if p.get('declared') else '<span class="el-tag warning" title="该插件未声明配置项，字段按当前值推断">推断</span>')
             + '</div>' for p in plugins)
     else:
-        chips = '<div style="padding:20px;color:var(--text-secondary);text-align:center">暂无插件</div>'
+        chips = '<div class="empty-state" style="padding:20px">暂无插件</div>'
+
+    # 官方通道那一行元信息：优先错误原因，其次心跳时间
+    off_meta = esc(offst.get('name') or '')
+    if offst.get('error'):
+        off_meta = esc(offst.get('error'))
+    elif offst.get('ts'):
+        off_meta += (' · ' if off_meta else '') + '心跳 ' + _ago(offst.get('ts'))
+
+    official_card = f"""
+        <section class="dash-kpi">
+          <div class="k-top">{icon_svg('play', 14)}官方通道</div>
+          <div class="k-val" id="dashOfficialVal" style="color:{'var(--color-success)' if offst.get('online') else 'var(--color-danger)'}">{'在线' if offst.get('online') else '离线'}</div>
+          <div class="k-meta">{off_meta or '尚未上报状态'}</div>
+          <div class="k-foot"><span class="el-tag {'success' if offst.get('online') else 'danger'}">{'主源' if offst.get('online') else '降级到 NapCat'}</span>
+            <span class="k-extra">AppID {esc(nc.get('app_id') or '-')}</span></div>
+        </section>""" if mode == 'dual' else ''
 
     return f"""
-      <div class="stat-grid">
-        <div class="stat-card"><div class="stat-icon blue">🤖</div><div class="stat-info">
-          <div class="label">Bot 状态</div>
-          <div class="value" id="dashBotVal">{'运行中' if running else '已停止'}</div>
-          <div class="desc" id="dashBotDesc">{esc(info.get('name') or '')} · PID {esc(info.get('pid') or '-')}</div>
-        </div></div>
-        <div class="stat-card"><div class="stat-icon green">🐱</div><div class="stat-info">
-          <div class="label">NapCat 账号</div>
-          <div class="value" id="dashNapcatVal">{napcat_text(nc)}</div>
-          <div class="desc" id="dashNapcatDesc">{napcat_desc(nc, info.get('qq'))}</div>
-          <div id="dashNapcatAction">{napcat_restart_btn(nc, True)}{napcat_webui_btn(nc, True)}</div>
-        </div></div>
-        <div class="stat-card"><div class="stat-icon orange">🧩</div><div class="stat-info">
-          <div class="label">已安装插件</div><div class="value">{len(plugins)} 个</div>
-          <div class="desc">点击下方插件可直接配置</div>
-        </div></div>
-        <div class="stat-card"><div class="stat-icon purple">👥</div><div class="stat-info">
-          <div class="label">关联群组</div><div class="value">{group_count} 个</div>
-          <div class="desc"><a href="#" data-nav="groups" style="color:var(--color-primary)">管理群组开关 →</a></div>
-        </div></div>
+      <div class="dash-kpis">
+        <section class="dash-kpi">
+          <div class="k-top">{icon_svg('bot', 14)}Bot 状态</div>
+          <div class="k-val" id="dashBotVal">{'运行中' if running else '已停止'}</div>
+          <div class="k-meta" id="dashBotDesc">{esc(info.get('name') or '')} · PID {esc(info.get('pid') or '-')}</div>
+          <div class="k-foot"><span class="el-tag {mode_tag}">{esc(mode_label)}</span>
+            <span class="k-extra">已运行 {fmt_uptime(info.get('uptime'))}</span></div>
+        </section>
+        <section class="dash-kpi">
+          <div class="k-top">{icon_svg(nc_icon, 14)}{nc_label}</div>
+          <div class="k-val" id="dashNapcatVal">{napcat_text(nc)}</div>
+          <div class="k-meta" id="dashNapcatDesc">{napcat_desc(nc, info.get('qq'))}</div>
+          <div class="k-foot" id="dashNapcatAction">{napcat_restart_btn(nc, True)}{napcat_webui_btn(nc, True)}</div>
+        </section>{official_card}
+        <section class="dash-kpi">
+          <div class="k-top">{icon_svg('plugin', 14)}插件 / 群组</div>
+          <div class="k-val">{len(plugins)}<span class="k-sub"> 个插件 · </span>{group_count}<span class="k-sub"> 个群</span></div>
+          <div class="k-meta">插件配置见下方「插件概览」</div>
+          <div class="k-foot"><a href="#" data-nav="groups" class="k-link">管理群组开关 {icon_svg('external', 12)}</a></div>
+        </section>
       </div>
-      <div class="card"><div class="card-header"><h3>🧩 插件概览</h3>
+      <div class="card"><div class="card-header"><h3>{icon_svg('plugin', 16)} 插件概览</h3>
         <span style="font-size:12px;color:var(--text-secondary)">点击进入对应插件配置</span></div>
         <div class="card-body"><div style="display:flex;flex-wrap:wrap;gap:10px;padding:4px 0">{chips}</div></div></div>
-      <div class="card"><div class="card-header"><h3>🔍 系统信息</h3></div><div class="card-body">
-        <table class="el-table"><tr><th width="130">项目</th><th>值</th></tr>
-        <tr><td>机器人</td><td>{esc(info.get('name') or '')} (QQ:{esc(info.get('qq') or '-')})</td></tr>
-        <tr><td>主人 QQ</td><td>{esc(info.get('master') or '-')}</td></tr>
-        <tr><td>运行时长</td><td>{fmt_uptime(info.get('uptime'))} {('(PID ' + esc(info.get('pid')) + ')') if info.get('pid') else ''}</td></tr>
-        <tr><td>运行目录</td><td>{esc(info.get('dir') or '-')}</td></tr>
-        <tr><td>Screen</td><td>{esc(info.get('screen') or '-')}</td></tr>
-        <tr><td>NapCat 账号</td><td>{napcat_text(nc)}{(' · ' + esc((nc.get('login') or {}).get('nickname'))) if (nc.get('login') or {}).get('nickname') else ''}{(' · ' + esc(nc.get('error'))) if nc.get('error') else ''}</td></tr>
-        </table></div></div>"""
+      <div class="card"><div class="card-header"><h3>{icon_svg('monitor', 16)} 系统信息</h3></div><div class="card-body">
+        <dl class="dash-dl">
+          <div><dt>机器人</dt><dd>{esc(info.get('name') or '')}（{('AppID ' if official else 'QQ ')}{esc(info.get('qq') or '-')}）</dd></div>
+          <div><dt>接入方式</dt><dd>{esc(mode_label)}</dd></div>
+          <div><dt>主人 QQ</dt><dd>{esc(info.get('master') or '-')}</dd></div>
+          <div><dt>运行目录</dt><dd title="{esc(info.get('dir') or '')}">{esc(info.get('dir') or '-')}</dd></div>
+          <div><dt>进程</dt><dd>PID {esc(info.get('pid') or '-')} · Screen {esc(info.get('screen') or '-')}</dd></div>
+          <div><dt>{nc_label}</dt><dd>{napcat_text(nc)}{(' · ' + esc((nc.get('login') or {}).get('nickname'))) if (nc.get('login') or {}).get('nickname') else ''}{(' · ' + esc(nc.get('error'))) if nc.get('error') else ''}</dd></div>
+        </dl></div></div>"""
 
 
 def _manage(ctx):
+    retired_banner = ''
+    if ctx.get('retired'):
+        retired_banner = ('<div class="card"><div class="card-body" style="color:var(--text-secondary)">'
+                          '本实例已合并停用（RETIRED）：官方接入已并入 740979632，'
+                          '这里仅保留为回退副本，不能启动/重启。'
+                          '</div></div>')
     info = ctx.get('info') or {}
     nc = ctx.get('napcat') or {}
+    official = (nc.get('platform') == 'qq_official') or bool(ctx.get('official'))
+    mode = ctx.get('mode') or ('official' if official else 'napcat')
+    mode_label = ctx.get('mode_label') or mode
+    offst = ctx.get('official_status') or {}
     running = bool(info.get('running'))
-    return f"""
+    nc_title = '🤖 QQ 官方机器人' if official else ('🐱 NapCat 账号（普通 QQ）' if mode == 'dual' else '🐱 NapCat 账号')
+    qr_btn = '' if official else '<button class="btn btn-primary" data-act="qr">📱 查看二维码</button>'
+    return retired_banner + f"""
       <div class="card"><div class="card-header"><h3>🤖 Bot 管理</h3></div><div class="card-body">
         <div style="margin-bottom:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap" id="botStatusArea">
           {bot_status_html(info)}
@@ -175,19 +239,29 @@ def _manage(ctx):
           <button class="btn btn-default" data-act="restart">🔄 重启</button>
         </div>
       </div></div>
-      <div class="card"><div class="card-header"><h3>🐱 NapCat 账号</h3></div><div class="card-body">
+      <div class="card"><div class="card-header"><h3>{nc_title}</h3></div><div class="card-body">
         <div style="margin-bottom:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap" id="napcatStatusArea">
           {napcat_status_html(nc, info)}
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
-          <button class="btn btn-primary" data-act="qr">📱 查看二维码</button>
+          {qr_btn}
           <span id="napcatActionArea">{napcat_restart_btn(nc)}{napcat_webui_btn(nc)}</span>
         </div>
         <div id="qrArea" style="display:none;margin-top:14px;border-top:1px solid var(--border-light);padding-top:12px;text-align:center">
           <div style="font-size:13px;font-weight:600;margin-bottom:8px">📱 二维码</div>
           <div id="qrContainer">加载中...</div>
         </div>
-      </div></div>"""
+      </div></div>{f"""
+      <div class="card" style="margin-top:16px"><div class="card-header"><h3>🤖 官方机器人（合并版）</h3>
+        <span style="font-size:12px;color:var(--text-secondary)">{esc(mode_label)}</span></div>
+        <div class="card-body">
+          <div style="margin-bottom:10px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+            <span class="el-tag {'success' if offst.get('online') else 'danger'}">{'在线' if offst.get('online') else '离线'}</span>
+            <span style="font-size:13px;font-weight:600">{esc(offst.get('name') or '')}</span>
+          </div>
+          <p class="cf-help" style="margin:0">状态来自 bot 写入的 data/qqbot_status.json（每 30 秒左右刷新）。
+          官方掉线不影响普通 QQ 通道；官方恢复后会自动重新成为主源。</p>
+        </div></div>""" if mode == 'dual' else ''}"""
 
 
 def bot_status_html(info):
@@ -204,71 +278,95 @@ def bot_status_html(info):
 def napcat_status_html(nc, info=None):
     info = info or {}
     login = (nc or {}).get('login') or {}
+    official = (nc or {}).get('platform') == 'qq_official'
     name = login.get('nickname') or (nc or {}).get('name') or info.get('name') or ''
     qq = login.get('user_id') or (nc or {}).get('qq') or info.get('qq') or ''
     err = (nc or {}).get('error') or ''
+    id_label = 'AppID' if official else 'QQ'
     return (napcat_online_tag(nc)
             + f'<span style="font-size:13px;font-weight:600">{esc(name)}</span>'
-            + f'<span style="font-size:12px;color:var(--text-secondary)">QQ {esc(qq)}'
+            + f'<span style="font-size:12px;color:var(--text-secondary)">{id_label} {esc(qq)}'
             + (f' · {esc(err)}' if err else '') + '</span>')
 
 
 def _groups(ctx):
-    """群聊管理 = 群卡片列表（点卡片进该群详情页）"""
+    """群聊管理（2026-11-30 重排）：卡片网格 → 紧凑列表 + 搜索/过滤。
+
+    原先是 4 列卡片，23 个群占 6 行、每个卡片 60px 高、头像 40px 空色块；
+    改成 52px 行式列表（头像 28px、群名单行、插件启用数、未加入标记），
+    一屏能扫 12 行，并且带搜索框（前端过滤，见 index.html 的 mounted.groups）。
+    """
     tg = ctx.get('toggles') or {}
     groups = tg.get('groups') or []
     plugins = tg.get('plugins') or []
     toggles = tg.get('toggles') or {}
-    meta = tg.get('_pluginMeta') or {}
     group_info = tg.get('groupInfo') or {}
     chat_modes = tg.get('chatModes') or {}
+    official_groups = set(ctx.get('official_groups') or ())
 
     if not groups:
-        return ('<div class="empty-state"><div class="icon">🔀</div><p>还没有可管理的群</p>'
-                '<div style="margin-top:8px;font-size:12px;color:var(--text-secondary)">'
-                '群列表来自 NapCat 账号，需要账号在线才能读取。可先到「运行管理」确认账号状态。</div>'
-                '<div style="margin-top:14px"><button class="btn btn-default" data-refresh="1">'
-                '🔄 重新获取群列表</button></div></div>')
+        tip = ('官方平台不给群列表接口：把机器人拉进群、在群里 @ 它说一句话，本群就会出现在这里。'
+               if ctx.get('official') else
+               '群列表来自 NapCat 账号，需要账号在线才能读取。可先到「运行管理」确认账号状态。')
+        return ('<div class="card"><div class="card-body">'
+                + empty_state('👥', '还没有可管理的群', tip)
+                + '<div style="text-align:center;margin-top:14px">'
+                + '<button class="btn btn-default" data-refresh="1">重新获取群列表</button></div>'
+                + '</div></div>')
 
     missing = [g for g in groups if group_info and g not in group_info] if group_info else []
-    out = ['<div class="card"><div class="card-header"><h3>👥 群聊管理</h3>',
-           f'<span class="badge" style="font-size:11px;padding:2px 10px;border-radius:10px;'
-           f'background:var(--bg-active);color:var(--color-primary)">{len(groups)} 个群</span>',
-           (f'<span class="el-tag warning" style="margin-left:8px" title="开关存着，但该账号当前不在这些群里，'
-            f'开关不会生效">{len(missing)} 个群本账号未加入</span>') if missing else '',
-           '</div><div class="card-body">',
-           '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:12px">'
-           '点任意一个群 → 进入该群的开关设置（改动即时生效，不用点保存）。</div>',
-           '<div class="group-grid">']
-
+    rows = []
     for g in groups:
         gi = group_info.get(g) or {}
         gname = gi.get('name') or g
         avatar = gi.get('avatar') or ''
-        avatar_html = (f'<img class="group-card-avatar" src="{esc(avatar)}" alt="" loading="lazy" '
-                       f'onerror="this.style.display=\'none\'">') if avatar else \
-                      '<div class="group-card-avatar" style="display:flex;align-items:center;' \
-                      'justify-content:center;font-size:20px">👥</div>'
-        name_html = esc(gname)
-        if g in missing:
-            name_html += (' <span class="el-tag warning" style="font-size:10px;padding:1px 6px" '
-                          'title="该账号当前不在此群：开关存着但不会生效">未加入</span>')
-        out.append(
-            f'<div class="group-card" data-open="group" data-key="{esc(g)}" role="button" tabindex="0" '
+        on = sum(1 for p in plugins if (toggles.get(g) or {}).get(p))
+        mode = (chat_modes.get(g) or {}).get('mode') or 'normal'
+        # 在群状态：普通机器人（NapCat 群列表里有它）/ 官方机器人（绑定表或加群事件）
+        napcat_in = bool(group_info) and (g in group_info)
+        official_in = g in official_groups
+        tags = ''
+        tags += (f'<span class="gx-in {"on" if napcat_in else "off"}" '
+                 f'title="{"普通机器人在群" if napcat_in else "普通机器人不在群（开关存着但不生效）"}">普通</span>')
+        tags += (f'<span class="gx-in {"on" if official_in else "off"}" '
+                 f'title="{"官方机器人在群" if official_in else "官方机器人不在群"}">官方</span>')
+        av = (f'<img class="gx-av" src="{esc(avatar)}" alt="" loading="lazy" '
+              f'onerror="this.style.visibility=\'hidden\'">') if avatar else \
+             '<span class="gx-av gx-av-ph"></span>'
+        rows.append(
+            f'<a class="gx-row" href="#" data-open="group" data-key="{esc(g)}" '
+            f'data-name="{esc(gname)}" data-gid="{esc(g)}" data-missing="{1 if g in missing else 0}" '
             f'aria-label="进入 {esc(gname)} 的开关设置">'
-            f'{avatar_html}'
-            f'<div class="group-card-main">'
-            f'<div class="group-card-name" title="{esc(gname)}">{name_html}</div>'
-            f'<div class="group-card-meta">{esc(g)}</div>'
-            f'</div><div class="group-card-arrow">›</div></div>')
+            f'{av}'
+            f'<span class="gx-main"><span class="gx-name" title="{esc(gname)}">{esc(gname)}</span>'
+            f'<span class="gx-id">{esc(g)}</span></span>'
+            f'<span class="gx-tags">{tags}</span>'
+            f'<span class="gx-meta">{on}/{len(plugins)} 个插件</span>'
+            f'<span class="gx-arrow">{icon_svg("chev-r", 14)}</span></a>')
 
-    out.append('</div></div></div>')
-    out.append('<div class="card"><div class="card-header"><h3>💡 说明</h3></div>'
-               '<div class="card-body" style="font-size:13px;color:var(--text-secondary);line-height:1.8">'
-               '所有插件在每个群默认关闭；也可以在群里直接发命令：<code>开启词库</code> / <code>关闭词库</code>。'
-               '<br>「AI 对话模式」按群设置：先在本群开启「AI 对话」，模式开关才可用；'
-               '关 = 普通（只认 @ 与唤醒词），开 = 伪人（额外会主动接话）。</div></div>')
-    return ''.join(out)
+    return f"""
+      <div class="card">
+        <div class="card-header"><h3>{icon_svg('users', 16)} 群聊管理</h3>
+          <span class="gx-count" id="gxCount">{len(groups)} 个群</span>
+        </div>
+        <div class="card-body">
+          <div class="gx-bar">
+            <label class="gx-search">{icon_svg('search', 14)}
+              <input id="gxSearch" type="search" placeholder="搜索群名 / 群号" aria-label="搜索群">
+            </label>
+            <label class="gx-filter"><input type="checkbox" id="gxMissing"> 只看普通不在群</label>
+            <span class="gx-hint" id="gxHint">{f'{len(missing)} 个群普通机器人未加入 · {len(official_groups)} 个群官方在群' if missing else (f'{len(official_groups)} 个群官方在群' if official_groups else '')}</span>
+          </div>
+          <div class="gx-list" id="gxList">{''.join(rows)}</div>
+          <div class="gx-empty" id="gxEmpty" hidden>没有匹配的群</div>
+        </div>
+      </div>
+      <div class="card"><div class="card-header"><h3>{icon_svg('bulb', 16)} 说明</h3></div>
+        <div class="card-body gx-note">
+          所有插件在每个群默认关闭；也可以在群里直接发命令：<code>开启词库</code> / <code>关闭词库</code>。
+          「AI 对话模式」按群设置：先在本群开启「AI 对话」，模式开关才可用；
+          关 = 普通（只认 @ 与唤醒词），开 = 伪人（额外会主动接话）。
+        </div></div>"""
 
 
 def _group_detail(ctx):
@@ -296,8 +394,25 @@ def _group_detail(ctx):
     avatar_html = (f'<img class="group-card-avatar" src="{esc(avatar)}" alt="" onerror="this.style.display=\'none\'">'
                    if avatar else '<div class="group-card-avatar" style="display:flex;align-items:center;'
                    'justify-content:center;font-size:20px">👥</div>')
+    state_label = {'dual': '官方 + 普通', 'official_only': '仅官方',
+                   'napcat_only': '仅普通', 'none': '未知'}.get(ctx.get('channel_state'), '-')
+    cur_mode = ctx.get('channel_mode') or 'auto'
+    _chan_opts = [('auto', '自动（按在群状态）'), ('official_only', '仅官方'),
+                  ('napcat_only', '仅普通'), ('dual', '官方 + 普通（协同）')]
+    _chan_opts_html = ''.join(
+        f'<option value="{v}" {"selected" if v == cur_mode else ""}>{esc(l)}</option>'
+        for v, l in _chan_opts)
+    chan_card = (f'<div class="card"><div class="card-header"><h3>{icon_svg("plug", 16)} 通道模式</h3>'
+                 f'<span class="st-total">当前在群：{esc(state_label)}</span></div>'
+                 f'<div class="card-body"><div class="gd-row">'
+                 f'<div style="min-width:0;flex:1"><div class="gd-name">发送通道</div>'
+                 f'<div class="gd-desc">自动 = 按当前在群状态；也可强制只让官方 / 普通机器人操作</div></div>'
+                 f'<select id="chanModeSel" data-gid="{esc(gid)}" class="gd-select">{_chan_opts_html}</select>'
+                 f'</div></div></div>')
+
     out = ['<div style="margin-bottom:12px"><button class="btn btn-default" data-page="groups">'
            '‹ 返回群列表</button></div>',
+           chan_card,
            '<div class="card"><div class="card-header" style="gap:12px">',
            avatar_html,
            f'<div style="min-width:0;flex:1"><div class="group-card-name" style="font-size:17px">{esc(gname)}</div>'
@@ -357,55 +472,375 @@ def _unused_removed():
 
 
 def _settings(ctx):
-    """设置页：主人 QQ + 管理员 QQ（都在实例 config.json，管理员全插件通用）
+    """设置页（2026-11-30 重排）：分区表单，不再拿「项目 / 值」表格装表单。
 
-    值来自 `_page_ctx` 注入的 master_qq / admins / settings_meta；
-    保存走 `POST /api/bot/<n>/settings`（见 api.py），按钮在底部操作栏。
+    分区：接入方式（只读概览）→ 官方凭据 → 权限（主人/管理员）→ 调试发送。
+    表单控件沿用共用表单样式 `.cf-field`；保存仍走底部操作栏（`PANEL.saveSettings`），
+    所以 `setMasterQQ / setAdmins / setOfficialSecret / setActiveGroups` 这几个 id 不能改。
     """
     master = ctx.get('master_qq') or []
     admins = ctx.get('admins') or []
     meta = ctx.get('settings_meta') or {}
+    official = bool(ctx.get('official'))
+    mode = meta.get('mode') or ('official' if official else 'napcat')
+    mode_label = meta.get('mode_label') or {'napcat': '普通 QQ 版', 'official': '官方 QQ 版',
+                                            'dual': '合并版'}.get(mode, mode)
+    dual = mode == 'dual'
+    off = meta.get('official') or {}
     has_wl = bool(meta.get('has_wordlib_plugin'))
     legacy = bool(meta.get('admins_legacy'))
-    bot = f"{esc(meta.get('bot_name') or '')}（{esc(meta.get('bot_qq') or '-')}）"
-    admin_hint = ('<b>全插件通用</b>：除下面两条「特别重要」的指令外，管理员与主人同权'
-                  '（各插件的开启/关闭、参数设置、词条管理、模型切换等都可以用）。<br>'
-                  '🔒 仍为主人专属：<code>jm更新</code>（会安装依赖包）、'
-                  '<code>B站登录</code>（会替换机器人账号的登录凭证）。')
-    if legacy:
-        admin_hint += '<br>⚠️ 这个实例以前只在词库插件里配过管理员，保存后会统一迁到全局 ADMIN_QQ。'
+    owner_label = '主人 QQ / openid' if mode in ('official', 'dual') else '主人 QQ'
+    admin_label = '管理员 QQ / openid' if mode in ('official', 'dual') else '管理员 QQ'
+    mode_tag = {'dual': 'success', 'official': 'info'}.get(mode, 'warning')
 
-    style = ('width:100%;box-sizing:border-box;min-height:96px;resize:vertical;'
-             'font-family:var(--font-mono,Consolas,monospace)')
-    return f"""
-      <div class="card"><div class="card-header"><h3>👑 主人 QQ</h3>
-        <span style="font-size:12px;color:var(--text-secondary)">所有插件都认，权限最高</span></div>
+    id_hint = ''
+    if official:
+        id_hint = ('官方平台的用户标识是 openid；绑定 QQ 后会自动把 QQ 追加进来，openid 保留。')
+    elif dual:
+        id_hint = ('合并版：NapCat 侧按 QQ 号识别，官方侧按 openid 识别；同一个人的两边各填一行最稳。')
+    placeholder = '一行一个 QQ 号 / openid' if mode != 'napcat' else '一行一个 QQ 号'
+
+    admin_hint = ('管理员与主人同权（各插件的开关/参数/词条/模型切换都能用），'
+                  '仅 <code>jm更新</code>（装依赖）与 <code>B站登录</code>（换登录凭证）仍为主人专属。')
+    if legacy:
+        admin_hint += ' ⚠️ 这个实例以前只在词库插件里配过管理员，保存后会统一迁到全局 ADMIN_QQ。'
+
+    # ---------------- 接入方式（只读概览） ----------------
+    tr_text = '、'.join(meta.get('transports') or []) or '-'
+    app_id = off.get('app_id') or '（未配置）'
+    secret_state = '已保存（留空不改）' if off.get('has_secret') else '未设置'
+    primary = '、'.join(off.get('primary_groups') or []) or '按官方收到的消息自动判定'
+    # 绑定群去重：qq_bindings 按 openid 存、qqbot_groups 有的版本也按 openid 存，
+    # 直接拼会出「同一个群两行」（一行有群号、一行只有 openid）。按「有群号的那行」为主，
+    # 用 openid 反查补名字，剩下对不上群号的 openid 单独列出。
+    _rows = meta.get('groups') or []
+    _num, _oid2gid = {}, {}
+    for g in _rows:
+        gid = str(g.get('group_id') or '')
+        oid = str(g.get('openid') or '')
+        if gid.isdigit():
+            _num.setdefault(gid, {'group_id': gid, 'openid': '', 'name': ''})
+            if oid:
+                _num[gid]['openid'] = oid
+                _oid2gid[oid] = gid
+    for g in _rows:
+        gid = str(g.get('group_id') or '')
+        oid = str(g.get('openid') or '')
+        nm = str(g.get('name') or '')
+        if not nm:
+            continue
+        target = gid if gid.isdigit() else _oid2gid.get(oid or gid, '')
+        if target and target in _num and not _num[target]['name']:
+            _num[target]['name'] = nm
+    _extra = {}
+    for g in _rows:
+        gid = str(g.get('group_id') or '')
+        oid = str(g.get('openid') or '')
+        key = gid if gid.isdigit() else (oid or gid)
+        if key in _num or _oid2gid.get(key) or not key:
+            continue
+        _extra.setdefault(key, {'group_id': '', 'openid': key, 'name': str(g.get('name') or '')})
+    bound_groups = list(_num.values()) + list(_extra.values())
+    mode_card = f"""
+      <div class="card">
+        <div class="card-header"><h3>{icon_svg('plug', 16)} 接入方式</h3>
+          <span class="el-tag {mode_tag}">{esc(mode_label)}</span></div>
         <div class="card-body">
-          <textarea id="setMasterQQ" rows="4" spellcheck="false" placeholder="一行一个 QQ 号"
-            style="{style}">{esc(chr(10).join(master))}</textarea>
-          <p class="cf-help" style="margin:10px 0 0">一行一个（也可用逗号分隔），<b>至少填一个</b>。
-            写入实例 <code>config.json</code> 的 <code>MASTER_QQ</code>；保存后立即生效
-            （各插件每次判断都重新读取，不用重启）。</p>
-        </div></div>
-      <div class="card" style="margin-top:16px"><div class="card-header"><h3>🛡️ 管理员 QQ（全插件通用）</h3>
-        <span style="font-size:12px;color:var(--text-secondary)">除主人专属指令外与主人同权</span></div>
+          <dl class="dash-dl">
+            <div><dt>接入模式</dt><dd>{esc(mode_label)}（{esc(mode)}）</dd></div>
+            <div><dt>启用通道</dt><dd>{esc(tr_text)}</dd></div>
+            {f'<div><dt>官方 AppID</dt><dd>{esc(app_id)}</dd></div>' if mode != 'napcat' else ''}
+            {f'<div><dt>官方主源群</dt><dd>{esc(primary)}</dd></div>' if mode != 'napcat' else ''}
+            {f'<div><dt>已绑定官方群</dt><dd>{len(bound_groups)} 个</dd></div>' if mode != 'napcat' else ''}
+            <div><dt>当前主人</dt><dd>{esc('、'.join(master) or '（未设置）')}</dd></div>
+          </dl>
+        </div>
+      </div>"""
+
+    # ---------------- 官方凭据（官方 / 合并版） ----------------
+    cred_card = ''
+    if mode in ('official', 'dual'):
+        rows = []
+        for g in bound_groups:
+            rows.append(
+                f"<tr><td class='mono'>{esc(g.get('group_id') or '-')}</td>"
+                f"<td>{esc(g.get('name') or '-')}</td>"
+                f"<td class='mono st-text' title='{esc(g.get('openid') or '')}'>{esc(g.get('openid') or '-')}</td></tr>")
+        groups_html = (''.join(rows) or
+                       '<tr><td colspan="3" class="st-empty">还没有已绑定的官方群'
+                       '（在群里 @ 官方机器人发「/绑定群号」后出现）</td></tr>')
+        cred_card = f"""
+      <div class="card">
+        <div class="card-header"><h3>{icon_svg('lock', 16)} 官方凭据</h3>
+          <span class="st-total">AppSecret {esc(secret_state)}</span></div>
         <div class="card-body">
-          <p class="cf-help" style="margin:0 0 10px">{admin_hint}</p>
-          <textarea id="setAdmins" rows="4" spellcheck="false" placeholder="一行一个 QQ 号"
-            style="{style}">{esc(chr(10).join(admins))}</textarea>
-          <p class="cf-help" style="margin:10px 0 0">写入实例 <code>config.json</code> 的
-            <code>ADMIN_QQ</code>（并同步旧版词库 <code>admins</code>）；保存后通知 bot 立即重载配置。</p>
-        </div></div>
-      <div class="card" style="margin-top:16px"><div class="card-header"><h3>ℹ️ 当前生效</h3></div>
+          <div class="set-grid">
+            <div class="cf-field">
+              <label for="setOfficialSecret">官方 AppSecret</label>
+              <div class="cf-inline">
+                <input id="setOfficialSecret" type="password" autocomplete="new-password"
+                       placeholder="留空 = 不修改；填写则覆盖（不回显）">
+                <button class="mini" type="button" onclick="cfgPeek(this)">显示</button>
+              </div>
+              <div class="cf-help">AppID 在实例 <code>config.json</code> 里；面板只能改 Secret。保存后需重启实例生效。</div>
+            </div>
+            <div class="cf-field">
+              <label for="setActiveGroups">官方「主动发送」白名单</label>
+              <textarea id="setActiveGroups" rows="3" spellcheck="false"
+                placeholder="留空 = 按平台权限自动判断">{esc(chr(10).join(off.get('active_groups') or []))}</textarea>
+              <div class="cf-help">官方主动发送需群主授权；未授权的群日志里会出现 40034105 并自动回退 NapCat。</div>
+            </div>
+          </div>
+          <div class="table-wrapper" style="margin-top:6px"><table class="el-table">
+            <thead><tr><th width="140">群号</th><th>群名</th><th>group_openid</th></tr></thead>
+            <tbody>{groups_html}</tbody></table></div>
+        </div>
+      </div>"""
+
+    # ---------------- 权限 ----------------
+    perm_card = f"""
+      <div class="card">
+        <div class="card-header"><h3>{icon_svg('crown', 16)} 权限</h3>
+          <span class="st-total">改完点底部「保存」立即生效，不用重启</span></div>
         <div class="card-body">
-          <table class="el-table"><tr><th width="140">项目</th><th>值</th></tr>
-            <tr><td>机器人</td><td>{bot}</td></tr>
-            <tr><td>主人 QQ</td><td>{esc('、'.join(master) or '（未设置）')}</td></tr>
-            <tr><td>管理员 QQ</td><td>{esc('、'.join(admins) or '（未设置）')}</td></tr>
-            <tr><td>词库插件</td><td>{'已安装' if has_wl else '未安装'}</td></tr>
-          </table>
-        </div></div>
-"""
+          <div class="set-grid">
+            <div class="cf-field">
+              <label for="setMasterQQ">{esc(owner_label)}<span class="cf-type"> · 必填</span></label>
+              <textarea id="setMasterQQ" rows="4" spellcheck="false" placeholder="{placeholder}">{esc(chr(10).join(master))}</textarea>
+              <div class="cf-help">一行一个（逗号分隔也行），至少填一个。写入 <code>config.json</code> 的
+                <code>MASTER_QQ</code>，各插件每次判断都重新读取。</div>
+            </div>
+            <div class="cf-field">
+              <label for="setAdmins">{esc(admin_label)}</label>
+              <textarea id="setAdmins" rows="4" spellcheck="false" placeholder="{placeholder}">{esc(chr(10).join(admins))}</textarea>
+              <div class="cf-help">写入 <code>ADMIN_QQ</code>（并同步旧版词库 <code>admins</code>）。{admin_hint}</div>
+            </div>
+          </div>
+          {f'<div class="set-note">{esc(id_hint)}</div>' if id_hint else ''}
+        </div>
+      </div>"""
+
+    # ---------------- 调试发送 ----------------
+    dbg_groups = ctx.get('debug_groups') or []
+    dbg_users = ctx.get('debug_users') or []
+
+    def _dbg_opts(rows):
+        return ''.join(
+            f'<option value="{esc(r.get("value") or "")}">{esc(r.get("label") or r.get("value") or "")}</option>'
+            for r in rows)
+
+    dbg_target_ph = ('群 group_openid（可下拉选已知群）' if official else '群号（纯数字）')
+    dbg_user_ph = ('用户 openid（可下拉选主人/管理员）' if official else 'QQ 号（纯数字）')
+    dbg_hint = ('官方机器人：群里只有被 @ 的消息才会进 bot，主动发送可能受平台权限/频控限制；'
+                '群目标填 group_openid，私聊填 openid（群里 @ 它发「我的ID」可查）。'
+                if official else
+                'NapCat 实例：调试发送走 NapCat HTTP，目标填纯数字 QQ 号/群号。')
+    if dual:
+        dbg_hint = ('合并版：通道选「自动」时官方优先（不可用会回退 NapCat）；'
+                    '官方通道的群目标用 group_openid，NapCat 通道用群号。')
+    channel_field = ''
+    if mode in ('official', 'dual'):
+        channel_field = """
+              <div class="cf-field">
+                <label for="dbgChannel">通道</label>
+                <select id="dbgChannel">
+                  <option value="auto">自动（官方优先）</option>
+                  <option value="napcat">NapCat（普通 QQ）</option>
+                  <option value="official">官方机器人</option>
+                </select>
+              </div>"""
+    debug_card = f"""
+      <div class="card">
+        <div class="card-header"><h3>{icon_svg('flask', 16)} 调试发送</h3>
+          <span class="st-total">让 bot 主动发一条消息，仅本面板可用</span></div>
+        <div class="card-body">
+          <div class="dbg-grid">
+            <div class="cf-field">
+              <label for="dbgMode">发送方式</label>
+              <select id="dbgMode">
+                <option value="group">群聊发送</option>
+                <option value="private">私聊发送</option>
+              </select>
+            </div>{channel_field}
+            <div class="cf-field">
+              <label for="dbgTarget">目标</label>
+              <input id="dbgTarget" type="text" list="dbgGroupList" autocomplete="off"
+                     data-ph-group="{dbg_target_ph}" data-ph-private="{dbg_user_ph}"
+                     placeholder="{dbg_target_ph}">
+              <datalist id="dbgGroupList">{_dbg_opts(dbg_groups)}</datalist>
+              <datalist id="dbgUserList">{_dbg_opts(dbg_users)}</datalist>
+            </div>
+          </div>
+          <div class="cf-field" style="margin-top:12px">
+            <label for="dbgText">内容</label>
+            <textarea id="dbgText" rows="3" placeholder="输入要发送的测试消息"></textarea>
+          </div>
+          <div class="dbg-actions">
+            <button class="btn btn-primary" type="button" id="dbgSendBtn">发送</button>
+            <span id="dbgResult" class="cf-help" role="status" aria-live="polite"></span>
+          </div>
+          <div class="cf-help" style="margin-top:10px">{dbg_hint}</div>
+        </div>
+      </div>"""
+
+    return mode_card + cred_card + perm_card + debug_card
+
+
+def _fmt_ts(ts):
+    try:
+        return time.strftime('%m-%d %H:%M:%S', time.localtime(int(ts)))
+    except Exception:
+        return '-'
+
+
+def _sid_label(sid, names):
+    """qq:917566681 → 群名 + 号码（单行；拿不到名字就只显示号码）"""
+    sid = str(sid or '')
+    gid = sid.split(':', 1)[1] if ':' in sid else sid
+    name = (names or {}).get(gid) or ''
+    if name:
+        return (f'<span class="st-name">{esc(name)}</span>'
+                f'<span class="st-sid">· {esc(gid)}</span>')
+    return f'<span class="st-name">{esc(gid or sid)}</span>'
+
+
+def _store_msg_row(m, names):
+    text = (m.get('text_norm') or '').strip().replace('\n', ' ')
+    if len(text) > 80:
+        text = text[:80] + '…'
+    body = (esc(text) if text else '<span class="st-empty">（无文本）</span>')
+    return (
+        f'<tr data-ts="{int(m.get("created_at") or 0)}">'
+        f'<td class="st-time">{_fmt_ts(m.get("created_at"))}</td>'
+        f'<td class="st-sid-cell">{_sid_label(m.get("sid"), names)}</td>'
+        f'<td class="st-time">{esc(str(m.get("uid") or "-").split(":")[-1])}</td>'
+        f'<td><span class="st-kind">{esc(m.get("modality") or "text")}</span></td>'
+        f'<td class="st-text">{body}</td>'
+        f'<td class="st-time">{esc(m.get("primary_transport") or "-")}</td></tr>')
+
+
+def _store_send_row(x):
+    stt = x.get('status') or 'queued'
+    cls = {'sent': 'success', 'failed': 'danger', 'queued': 'warning'}.get(stt, 'info')
+    detail = x.get('error') or (x.get('segments') or '')
+    if len(detail) > 90:
+        detail = detail[:90] + '…'
+    return (
+        f'<tr data-ts="{int(x.get("created_at") or 0)}">'
+        f'<td class="st-time">{_fmt_ts(x.get("created_at"))}</td>'
+        f'<td class="st-time">{esc(x.get("transport") or "-")}</td>'
+        f'<td class="st-time">{esc(x.get("target") or "-")}</td>'
+        f'<td><span class="el-tag {cls}">{esc(stt)}</span></td>'
+        f'<td class="st-text mono">{esc(detail)}</td></tr>')
+
+
+def _store(ctx):
+    """消息库（2026-11-30 重排）：概览卡 + 可筛选/可分页的消息表与投递表。
+
+    分页是"加载更多"（游标 = 当前最后一行的 created_at），接口见
+    `/api/bot/<n>/store/messages|sends`；筛选条件走同一组参数。
+    """
+    st = ctx.get('store') or {}
+    names = ctx.get('group_names') or {}
+    if not st.get('enabled'):
+        hint = st.get('error') or '实例 config.json 里 STORE.enabled=false，或还没生成 data/msgstore.db'
+        return ('<div class="card"><div class="card-body">'
+                + empty_state('🗄️', '消息库未启用', hint) + '</div></div>')
+    c = st.get('counts') or {}
+    size_mb = (st.get('size') or 0) / 1024 / 1024
+    schema = st.get('schema') or []
+
+    kpis = f"""
+      <div class="dash-kpis">
+        <section class="dash-kpi">
+          <div class="k-top">{icon_svg('chat', 14)}消息</div>
+          <div class="k-val">{int(c.get('messages') or 0):,}</div>
+          <div class="k-meta">事件 {int(c.get('events') or 0):,} · 观察 {int(c.get('message_observations') or 0):,}</div>
+          <div class="k-foot"><span class="k-extra">双源各记一条 observation</span></div>
+        </section>
+        <section class="dash-kpi">
+          <div class="k-top">{icon_svg('outbox', 14)}发送记录</div>
+          <div class="k-val">{int(c.get('sends') or 0):,}</div>
+          <div class="k-meta">失败 {int((st.get('send_status') or {}).get('failed') or 0):,} · 成功 {int((st.get('send_status') or {}).get('sent') or 0):,}</div>
+          <div class="k-foot"><a href="#" class="k-link" data-store-filter="failed">只看失败 {icon_svg('chev-r', 12)}</a></div>
+        </section>
+        <section class="dash-kpi">
+          <div class="k-top">{icon_svg('users', 14)}会话 / 身份</div>
+          <div class="k-val">{int(c.get('sessions') or 0)} <span class="k-sub">/ {int(c.get('identities') or 0)}</span></div>
+          <div class="k-meta">sessions / identities</div>
+          <div class="k-foot"><span class="k-extra">按群、按人各一个</span></div>
+        </section>
+        <section class="dash-kpi">
+          <div class="k-top">{icon_svg('archive', 14)}库大小</div>
+          <div class="k-val">{size_mb:.1f} <span class="k-sub">MB</span></div>
+          <div class="k-meta">schema {esc(','.join(str(x) for x in schema) or '-')} · 保留 30 天(events/sends)</div>
+          <div class="k-foot"><span class="k-extra">含 WAL</span></div>
+        </section>
+      </div>"""
+
+    # 会话下拉：sid + 群名 + 条数
+    sid_opts = ['<option value="">全部会话</option>']
+    for row in (st.get('sessions_top') or []):
+        sid = str(row.get('sid') or '')
+        gid = sid.split(':', 1)[-1]
+        nm = names.get(gid) or gid
+        sid_opts.append(f'<option value="{esc(sid)}">{esc(nm)}（{int(row.get("n") or 0)}）</option>')
+
+    msgs = st.get('messages') or []
+    mrows = ''.join(_store_msg_row(m, names) for m in msgs)
+    sends = st.get('sends') or []
+    srows = ''.join(_store_send_row(x) for x in sends)
+
+    return (kpis + f"""
+      <div class="card">
+        <div class="card-header"><h3>{icon_svg('chat', 16)} 消息</h3>
+          <span class="st-total" id="stMsgCount">最近 {len(msgs)} 条</span></div>
+        <div class="card-body">
+          <div class="st-bar" data-st-names="{esc(json.dumps(names, ensure_ascii=False))}">
+            <select class="st-sel" id="stMsgSid">{''.join(sid_opts)}</select>
+            <select class="st-sel" id="stMsgKind">
+              <option value="">全部类型</option>
+              <option value="text">text</option><option value="image">image</option>
+              <option value="sticker">sticker</option><option value="record">record</option>
+              <option value="video">video</option><option value="file">file</option>
+            </select>
+            <label class="gx-search">{icon_svg('search', 14)}
+              <input id="stMsgQ" type="search" placeholder="搜索消息内容" aria-label="搜索消息内容">
+            </label>
+            <span class="st-hint" id="stMsgHint"></span>
+          </div>
+          <div class="table-wrapper st-wrap">
+            <table class="el-table st-table">
+              <thead><tr><th width="130">时间</th><th width="230">会话</th><th width="120">发送者</th>
+              <th width="80">类型</th><th>内容</th><th width="80">主源</th></tr></thead>
+              <tbody id="stMsgBody">{mrows or f'<tr><td colspan="6">{empty_state("chat", "还没有消息")}</td></tr>'}</tbody>
+            </table>
+          </div>
+          <div class="st-more"><button class="btn btn-default" id="stMsgMore" data-store-more="messages">加载更多</button></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h3>{icon_svg('outbox', 16)} 投递记录</h3>
+          <span class="st-total" id="stSendCount">最近 {len(sends)} 条</span></div>
+        <div class="card-body">
+          <div class="st-bar">
+            <select class="st-sel" id="stSendStatus">
+              <option value="">全部状态</option>
+              <option value="failed">failed</option><option value="sent">sent</option>
+              <option value="queued">queued</option>
+            </select>
+            <span class="st-hint">按段记录：哪一段由哪个通道发出</span>
+          </div>
+          <div class="table-wrapper st-wrap">
+            <table class="el-table st-table">
+              <thead><tr><th width="130">时间</th><th width="90">通道</th><th width="150">目标</th>
+              <th width="90">状态</th><th>错误 / 片段</th></tr></thead>
+              <tbody id="stSendBody">{srows or f'<tr><td colspan="5">{empty_state("outbox", "还没有发送记录")}</td></tr>'}</tbody>
+            </table>
+          </div>
+          <div class="st-more"><button class="btn btn-default" id="stSendMore" data-store-more="sends">加载更多</button></div>
+        </div>
+      </div>""")
 
 
 PAGES = {
@@ -414,6 +849,7 @@ PAGES = {
     'groups': (_groups, '群聊管理', []),
     'group': (_group_detail, '群聊详情', []),
     'config': (pp.config_page, '插件配置', ['save', 'save_restart']),
+    'store': (_store, '消息库', []),
     'logs': (lambda ctx: pp.logs_page(ctx, '运行日志', 'runtime.log'), '运行日志', []),
     'napcat_logs': (lambda ctx: pp.logs_page(ctx, 'NapCat 容器日志', '', napcat=True), 'NapCat 日志', []),
     'settings': (_settings, '设置', ['save']),
@@ -423,8 +859,9 @@ ACTION_TITLES = {
     'groups': lambda ctx: f'群组开关（{len((ctx.get("toggles") or {}).get("groups") or [])} 个群 × '
                           f'{len((ctx.get("toggles") or {}).get("plugins") or [])} 个插件）',
     'config': lambda ctx: f'正在配置：{ctx.get("plugin_name") or ctx.get("plugin_key") or ""}',
-    'settings': lambda ctx: f'设置：{ctx.get("bot", {}).get("name") or ""}'
-                            f'（QQ {ctx.get("bot", {}).get("qq") or "-"}）',
+    'settings': lambda ctx: f'设置：{ctx.get("settings_meta", {}).get("bot_name") or ctx.get("bot", {}).get("name") or ""}'
+                            f'（{("AppID " if ctx.get("bot", {}).get("platform") == "qq_official" else "QQ ")}'
+                            f'{ctx.get("settings_meta", {}).get("bot_qq") or ctx.get("bot", {}).get("qq") or "-"}）',
 }
 
 

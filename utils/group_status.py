@@ -117,9 +117,20 @@ def _send_png(event, path):
         return False
 
 
+def _command_text(event):
+    """从消息段里取纯文本（@ 段不算），并去掉前导 / 与空白——
+    这样「@机器人 /#状态」「/ #状态」都能命中，而不是只认整条 raw_message 完全相等。"""
+    segs = event.get("message") or []
+    text = "".join(str((s.get("data") or {}).get("text") or "")
+                   for s in segs if isinstance(s, dict) and s.get("type") == "text")
+    if not text.strip():
+        text = str(event.get("raw_message") or "")
+    return text.strip().lstrip("/／").strip()
+
+
 def try_handle(event):
     """命中 #状态 就处理并返回 True；否则 False（交回插件链）"""
-    raw = (event.get("raw_message") or "").strip()
+    raw = _command_text(event)
     words = status_words()
     if raw not in words:
         return False
