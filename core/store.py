@@ -123,7 +123,7 @@ class MessageStore:
             return None
         path = str(cfg.get("path") or "data/msgstore.db")
         if not os.path.isabs(path):
-            path = os.path.join(instance_dir, path)
+            path = os.path.normpath(os.path.join(instance_dir, path))
         try:
             retain = int(cfg.get("retain_days") or 30)
         except Exception:

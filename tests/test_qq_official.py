@@ -12,6 +12,7 @@
 import base64
 import json
 import os
+import socket
 import sys
 import unittest
 
@@ -288,6 +289,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
+@unittest.skipUnless(hasattr(socket, "AF_UNIX"), "本机 Python 无 AF_UNIX")
 class ControlServerTest(unittest.TestCase):
     """面板调试通道：Unix socket 收发一行 JSON。"""
 
@@ -387,6 +389,7 @@ class PanelDebugSendTest(unittest.TestCase):
         self.srv.stop()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "本机 Python 无 AF_UNIX")
     def test_send_via_control_socket(self):
         r = self.client.post(
             f"/api/bot/{self.key}/debug-send",

@@ -7,6 +7,7 @@
 import json
 import os
 import sqlite3
+from contextlib import closing
 import sys
 import tempfile
 import unittest
@@ -214,7 +215,7 @@ class RouterTest(unittest.TestCase):
         self.assertEqual([x[0] for x in self.sent], ["official", "napcat"])
         self.assertTrue(self.sent[0][2])      # on_ok 只挂第一段
         self.assertFalse(self.sent[1][2])
-        with sqlite3.connect(os.path.join(self.dir, "data", "m.db")) as c:
+        with closing(sqlite3.connect(os.path.join(self.dir, "data", "m.db"))) as c:
             rows = c.execute("SELECT transport, status FROM sends ORDER BY created_at").fetchall()
         self.assertEqual(rows, [("official", "sent"), ("napcat", "sent")])
 

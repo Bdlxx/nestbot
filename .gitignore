@@ -80,3 +80,14 @@ dev/instance.env
 
 # 面板运行时缓存（群封面/头像，运行时生成，不入库）
 web/panel/covers/
+
+# ---- 本机开发环境（Windows 依赖目录，不入库）----
+.deps/
+.wheels/
+.pip-tmp/
+.pip-cache/
+.venv/
+.tools/
+/probe_*/
+/tmp*/
+/probe_file.txt

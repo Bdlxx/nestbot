@@ -11,6 +11,7 @@
 import os
 import time
 import unittest
+from pathlib import Path
 
 try:
     import nonebot as _nonebot_check  # noqa: F401
@@ -209,7 +210,7 @@ class NestBotEmbeddedRuntimeTest(unittest.TestCase):
         self.assertEqual(rt.self_id, "10001")
         self.assertEqual(rt._builtin_args["superusers"], ("20002", "20003"))
         self.assertEqual(rt._builtin_args["command_start"], ("/", "#"))
-        self.assertTrue(rt._builtin_args["plugin_dirs"][0].endswith("/nonebot_plugins"))
+        self.assertEqual(Path(rt._builtin_args["plugin_dirs"][0]).name, "nonebot_plugins")
 
     # -------- 7. 不该注入的东西 --------
     def test_echo_and_non_event_payloads_ignored(self):

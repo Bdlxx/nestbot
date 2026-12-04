@@ -8,6 +8,7 @@
 
 import os
 import sqlite3
+from contextlib import closing
 import sys
 import tempfile
 import unittest
@@ -203,12 +204,12 @@ class DispatcherTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def _obs(self):
-        with sqlite3.connect(os.path.join(self.dir, "data", "m.db")) as c:
+        with closing(sqlite3.connect(os.path.join(self.dir, "data", "m.db"))) as c:
             return c.execute("SELECT transport, role FROM message_observations "
                              "ORDER BY observed_at, transport").fetchall()
 
     def _count(self, table):
-        with sqlite3.connect(os.path.join(self.dir, "data", "m.db")) as c:
+        with closing(sqlite3.connect(os.path.join(self.dir, "data", "m.db"))) as c:
             return c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
     def test_dual_source_replies_once(self):

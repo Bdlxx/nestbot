@@ -9,6 +9,7 @@
 import json
 import os
 import sqlite3
+from contextlib import closing
 import sys
 import tempfile
 import unittest
@@ -60,7 +61,7 @@ class _Base(unittest.TestCase):
             self.tmp.cleanup()
 
     def _counts(self):
-        with sqlite3.connect(os.path.join(self.dir, "data", "msgstore.db")) as conn:
+        with closing(sqlite3.connect(os.path.join(self.dir, "data", "msgstore.db"))) as conn:
             return {
                 t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                 for t in ("events", "messages", "message_observations", "sends",
@@ -151,7 +152,7 @@ class InboundTest(_Base):
         self.store.record_inbound("napcat", ev)
         self.assertTrue(self.store.flush())
         self.assertEqual(self._counts()["messages"], 1)
-        with sqlite3.connect(os.path.join(self.dir, "data", "msgstore.db")) as conn:
+        with closing(sqlite3.connect(os.path.join(self.dir, "data", "msgstore.db"))) as conn:
             self.assertEqual(conn.execute("SELECT direction, kind FROM events").fetchone(),
                              ("out", "chat"))
         self.assertEqual(self.store.recent(1)[0]["text_norm"], "回复内容")
@@ -193,7 +194,7 @@ class OutboundTest(_Base):
                     "params": {"group_id": 315471269,
                                "message": [{"type": "text", "data": {"text": "hi"}}]},
                     "echo": "e1"})])
-        with sqlite3.connect(os.path.join(self.dir, "data", "msgstore.db")) as conn:
+        with closing(sqlite3.connect(os.path.join(self.dir, "data", "msgstore.db"))) as conn:
             row = conn.execute("SELECT transport, target, status, echo FROM sends").fetchone()
         self.assertEqual(row, ("napcat", "315471269", "sent", "e1"))
 
@@ -205,7 +206,7 @@ class OutboundTest(_Base):
                                "params": {"user_id": 2840771765, "message": "hi"},
                                "echo": "e2"}))
         self.assertTrue(self.store.flush())
-        with sqlite3.connect(os.path.join(self.dir, "data", "msgstore.db")) as conn:
+        with closing(sqlite3.connect(os.path.join(self.dir, "data", "msgstore.db"))) as conn:
             self.assertEqual(conn.execute("SELECT status FROM sends").fetchone()[0], "failed")
 
     def test_non_send_action_is_not_recorded(self):
