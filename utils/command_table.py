@@ -169,6 +169,13 @@ def build_command_table(bot_name="羽笙"):
                 lines.append(f"  {cmd_text}  — {desc}")
         lines.append("")
 
+    # 主程序内建（主人私聊）——2026-12-19 起含「扫码登录」
+    lines.append("【主人私聊内建指令】")
+    lines.append("  面板登录  — 获取一次性面板免密登录链接")
+    lines.append("  扫码登录 <实例名或QQ>  — 获取该实例 NapCat 的登录二维码（别名：二维码登录）")
+    lines.append("  命令表  — 查看本命令表")
+    lines.append("")
+
     # 分群开关说明
     lines.append("【分群开关说明】")
     lines.append("  所有插件在每个群默认关闭，需在群内发送对应命令开启")

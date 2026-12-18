@@ -292,6 +292,17 @@ def handle_event(event):
                 print(f"[命令表] 已发送 {len(paragraphs)} 段给主人")
                 return
 
+        # ===== 扫码登录（主人私聊指令「扫码登录 <实例名或QQ>」，2026-12-19）=====
+        # 放在插件链之前（同「面板登录」）：只有私聊 + 命令词命中才会接管；
+        # 真正的 docker/WebUI 操作在 utils.napcat_login 的后台线程里跑，不阻塞收线程。
+        if event.get("post_type") == "message":
+            try:
+                from utils.napcat_login import handle_command as _try_qr_login
+                if _try_qr_login(event):
+                    return
+            except Exception as _e:
+                print(f"[扫码登录] 处理失败: {type(_e).__name__}: {_e}")
+
         # ===== 群状态指令（#状态）：2026-11-03 从词库插件迁到主程序，渲染成图片 =====
         # 放在插件链之前，所以词库在某个群被关掉也照样能查；也避免被伪人插件当闲聊吃掉
         if event.get("post_type") == "message":

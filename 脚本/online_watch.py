@@ -571,8 +571,13 @@ def build_short_drop(inst, kinds=None, when=None):
     """QQ 私聊用的极简掉线通知：机器人名称 + QQ 号 + 离线状态 + 掉线时间。
 
     用户要求（2026-11-24）：私聊就这几样；哪一项掉的、处理建议都在邮件里。
+    2026-12-19：NapCat 账号掉线时补一行「回复『扫码登录 <名字>』获取登录二维码」
+    （扫码登录指令只在主人私聊里可用；群聊/非主人不响应）。
     """
-    return f"{inst['name']}（{inst['qq']}）离线\n掉线时间：{when or now_str()}"
+    text = f"{inst['name']}（{inst['qq']}）离线\n掉线时间：{when or now_str()}"
+    if not kinds or "napcat" in (kinds or []):
+        text += f"\n回复「扫码登录 {inst['name']}」获取登录二维码"
+    return text
 
 
 def build_short_recover(inst, kinds=None, offline_sec=0):
