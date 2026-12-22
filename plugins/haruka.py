@@ -91,6 +91,11 @@ __config_schema__ = {
         "type": "bool", "label": "动态推送", "group": "开关",
         "path": "push.dynamic", "default": True, "help": "UP 发动态时推送正文+封面+链接",
     },
+    "push_forward": {
+        "type": "bool", "label": "转发动态推送", "group": "开关",
+        "path": "push.forward", "default": False,
+        "help": "UP 主转发别人动态时是否也推送（默认关：只推原创动态/投稿/图文；开关关闭时转发会被标记已读，不占用每次推送条数）",
+    },
     "push_cover": {
         "type": "bool", "label": "附带封面图", "group": "开关",
         "path": "push.cover", "default": True, "help": "把封面/配图以图片消息一起发出（失败不影响文字）",
@@ -244,6 +249,7 @@ _DEFAULTS = {
         "live": True,
         "live_off": True,
         "dynamic": True,
+        "forward": False,
         "cover": True,
         "live_at": False,
         "dynamic_at": False,
@@ -927,6 +933,11 @@ def kind_text(dynamic_type):
     return _DYNAMIC_KINDS.get(dynamic_type, "发布了新动态")
 
 
+def _is_forward(item):
+    """这条动态是不是「转发」类（旧接口数值 1；新接口 DYNAMIC_TYPE_FORWARD）。"""
+    return str((item or {}).get("type")) in ("1", "DYNAMIC_TYPE_FORWARD")
+
+
 def _first_pic_src(items):
     for item in items or []:
         if isinstance(item, dict):
@@ -1522,9 +1533,18 @@ def poll_dynamic():
         if not fresh:
             continue
         fresh.sort(key=lambda d: int(d["id"]))
-        for item in fresh[:max_new]:
+        # 2026-12-23（B3）：push.forward 默认关 → 转发类动态完全不推，但必须推进
+        # set_dynamic_last（否则它一直算 fresh，会挤占 max_new 的名额 / 反复处理）。
+        pushed = 0
+        for item in fresh:
+            if _is_forward(item) and not cfgv("push.forward", False):
+                _store.set_dynamic_last(uid, item["id"])
+                continue
+            if pushed >= max_new:
+                break
             push_dynamic(uid, item)
             _store.set_dynamic_last(uid, item["id"])
+            pushed += 1
         _last_error["dynamic"] = ""
 
 

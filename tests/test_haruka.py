@@ -445,6 +445,94 @@ class PollTest(unittest.TestCase):
         self.assertEqual(self.store.live_state("546195")["status"], 1)
 
 
+class ForwardSwitchTest(unittest.TestCase):
+    """B3（2026-12-23）：push.forward 默认关 → 转发动态不推，但要把 last 推进。"""
+
+    def setUp(self):
+        self.store = hb._Store(os.path.join(tempfile.mkdtemp(prefix="haruka-fwd-"), "d.json"))
+        self._old_store, hb._store = hb._store, self.store
+        self.sent = []
+        self._old_push_dyn = hb.push_dynamic
+        self._old_fetch = hb.fetch_dynamics
+        hb.push_dynamic = lambda uid, item: self.sent.append(("dyn", uid, item["id"])) or 1
+
+    def tearDown(self):
+        hb._store = self._old_store
+        hb.push_dynamic = self._old_push_dyn
+        hb.fetch_dynamics = self._old_fetch
+
+    def _set_push(self, **kw):
+        old = hb._CFG
+        hb._CFG = hb._deep_merge(hb._DEFAULTS, {"push": kw})
+        self.addCleanup(lambda: setattr(hb, "_CFG", old))
+
+    def test_default_false_and_declared(self):
+        self.assertIs(False, hb._DEFAULTS["push"]["forward"])
+        self.assertIs(False, hb.cfgv("push.forward", "MISSING"))
+        fields, errors = cs.normalize_schema(hb.__config_schema__)
+        self.assertEqual([], errors)
+        hit = [f for f in fields.values() if (f.get("path") or "") == "push.forward"]
+        self.assertTrue(hit, "面板 schema 里应有 push.forward")
+
+    def test_forward_skipped_but_later_original_still_pushed(self):
+        self.store.add_sub(("group", "1"), "546195", "A")
+        self.store.set_dynamic_last("546195", "10")
+        hb.fetch_dynamics = lambda uid: [
+            {"id": "11", "type": 1},
+            {"id": "12", "type": "DYNAMIC_TYPE_FORWARD"},
+            {"id": "13", "type": "DYNAMIC_TYPE_DRAW"},
+            {"id": "14", "type": 4},
+        ]
+        hb.poll_dynamic()
+        self.assertEqual([x[2] for x in self.sent], ["13", "14"])
+        self.assertEqual(self.store.dynamic_last("546195"), "14")
+
+    def test_forward_skipped_does_not_eat_max_new_quota(self):
+        self.store.add_sub(("group", "1"), "546195", "A")
+        self.store.set_dynamic_last("546195", "10")
+        items = []
+        for i in range(11, 20):
+            t = "DYNAMIC_TYPE_FORWARD" if i in (11, 12, 13, 14) else "DYNAMIC_TYPE_DRAW"
+            items.append({"id": str(i), "type": t})
+        hb.fetch_dynamics = lambda uid: items
+        hb.poll_dynamic()
+        self.assertEqual([x[2] for x in self.sent], ["15", "16", "17"])
+        self.assertEqual(self.store.dynamic_last("546195"), "17")
+
+    def test_forward_pushed_when_switch_on(self):
+        self._set_push(forward=True)
+        self.store.add_sub(("group", "1"), "546195", "A")
+        self.store.set_dynamic_last("546195", "10")
+        hb.fetch_dynamics = lambda uid: [{"id": "11", "type": "DYNAMIC_TYPE_FORWARD"}]
+        hb.poll_dynamic()
+        self.assertEqual([x[2] for x in self.sent], ["11"])
+
+    def test_skipped_forward_not_reprocessed_next_poll(self):
+        self.store.add_sub(("group", "1"), "546195", "A")
+        self.store.set_dynamic_last("546195", "10")
+        hb.fetch_dynamics = lambda uid: [{"id": "11", "type": "DYNAMIC_TYPE_FORWARD"},
+                                          {"id": "12", "type": "DYNAMIC_TYPE_DRAW"}]
+        hb.poll_dynamic()
+        hb.poll_dynamic()
+        self.assertEqual([x[2] for x in self.sent], ["12"])
+
+    def test_is_forward_types(self):
+        self.assertTrue(hb._is_forward({"type": 1}))
+        self.assertTrue(hb._is_forward({"type": "1"}))
+        self.assertTrue(hb._is_forward({"type": "DYNAMIC_TYPE_FORWARD"}))
+        self.assertFalse(hb._is_forward({"type": 2}))
+        self.assertFalse(hb._is_forward({"type": "DYNAMIC_TYPE_DRAW"}))
+        self.assertFalse(hb._is_forward({}))
+
+    def test_total_switch_wins_over_forward(self):
+        old = hb._CFG
+        hb._CFG = hb._deep_merge(hb._DEFAULTS, {"push": {"dynamic": False, "forward": True}})
+        self.addCleanup(lambda: setattr(hb, "_CFG", old))
+        hb.push_dynamic = self._old_push_dyn               # 用真的 push_dynamic
+        n = hb.push_dynamic("546195", {"id": "1", "type": "DYNAMIC_TYPE_FORWARD", "text": "x"})
+        self.assertEqual(0, n)                                # push.dynamic 关 → 直接 return 0
+
+
 class RoutingTest(unittest.TestCase):
     """推送路由：群开关当总闸；@全体只在要求时出现；模板渲染正确"""
 
