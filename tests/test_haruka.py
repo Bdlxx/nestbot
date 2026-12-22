@@ -825,4 +825,136 @@ if __name__ == "__main__":
     unittest.main(verbosity=2)
 
 
+class ParseButtonTest(unittest.TestCase):
+    """B4（2026-12-23）：B站推送卡片上的「解析视频」按钮 + archive.bvid 提取。"""
+
+    def setUp(self):
+        self.store = hb._Store(os.path.join(tempfile.mkdtemp(prefix="haruka-btn-"), "d.json"))
+        self._old_store, hb._store = hb._store, self.store
+        self.sent = []
+        self._old_send = hb.send_message
+        hb.send_message = lambda event, message: self.sent.append((event, message))
+        self._old_toggle = hb._pt_enabled
+        hb._pt_enabled = lambda gid, plugin: str(gid) == "123"
+        self._old_use_card = hb._use_card
+        hb._use_card = lambda target: True
+        self._old_register = hb._register_parse_token
+        self._cfg = hb._CFG
+        hb._CFG = hb._deep_merge(hb._DEFAULTS, {})
+        self.store.add_sub(("group", "123"), "546195", "老番茄")
+
+    def tearDown(self):
+        hb._store = self._old_store
+        hb.send_message = self._old_send
+        hb._pt_enabled = self._old_toggle
+        hb._use_card = self._old_use_card
+        hb._register_parse_token = self._old_register
+        hb._CFG = self._cfg
+
+    @staticmethod
+    def _item(**kw):
+        it = {"id": "1", "kind": "发布了新投稿", "text": "正文",
+              "cover": "https://i0.hdslb.com/x.jpg", "url": "https://t.bilibili.com/1",
+              "bvid": "BV1xx411c7mD"}
+        it.update(kw)
+        return it
+
+    def test_normalize_dynamic_full_keeps_bvid(self):
+        raw = {"id_str": "42", "type": 8,
+               "modules": {"module_author": {"mid": 1, "name": "UP", "pub_ts": 1700000000},
+                           "module_dynamic": {"major": {"archive": {
+                               "title": "新视频", "cover": "c.jpg", "bvid": "BV1xx411c7mD"}}}}}
+        normalized = hb.normalize_dynamic_full(raw)
+        self.assertEqual("BV1xx411c7mD", normalized["bvid"])
+        self.assertEqual("", hb.normalize_dynamic_full(
+            {"id_str": "43", "type": 2,
+             "modules": {"module_author": {"mid": 1, "name": "UP"},
+                         "module_dynamic": {"major": {"draw": {}}}}})["bvid"])
+
+    def test_markdown_push_has_parse_button_row(self):
+        seg = hb._markdown_push("标题", "meta", "body", "https://t.bilibili.com/1",
+                                "查看动态", parse_token="tok12345")
+        rows = seg["data"]["keyboard"]["content"]["rows"]
+        self.assertEqual(2, len(rows))
+        jump = rows[0]["buttons"][0]
+        self.assertEqual(0, jump["action"]["type"])
+        btn = rows[1]["buttons"][0]
+        self.assertEqual("解析视频", btn["render_data"]["label"])
+        self.assertEqual(f"parse_tok12345", btn["id"])
+        self.assertEqual(2, btn["action"]["type"])
+        self.assertEqual("看视频 tok12345", btn["action"]["data"])
+        self.assertTrue(btn["action"]["enter"])
+        self.assertEqual({"type": 2}, btn["action"]["permission"])
+        self.assertTrue(btn["action"].get("unsupport_tips"))
+
+    def test_markdown_push_without_token_single_row(self):
+        seg = hb._markdown_push("标题", "", "", "https://t.bilibili.com/1", "查看动态")
+        rows = seg["data"]["keyboard"]["content"]["rows"]
+        self.assertEqual(1, len(rows))
+
+    def test_push_dynamic_with_bvid_adds_button(self):
+        hb._register_parse_token = lambda target, bvid, title="": "tok12345"
+        self.assertEqual(1, hb.push_dynamic("546195", self._item()))
+        seg = self.sent[0][1][0]
+        self.assertEqual("markdown", seg["type"])
+        rows = seg["data"]["keyboard"]["content"]["rows"]
+        self.assertEqual(2, len(rows))
+        self.assertEqual("看视频 tok12345", rows[1]["buttons"][0]["action"]["data"])
+
+    def test_push_dynamic_without_bvid_has_no_parse_button(self):
+        called = []
+
+        def fake_register(target, bvid, title=""):
+            called.append(bvid)
+            return "tok12345" if bvid else ""                        # 真实实现：空 bvid → ""
+
+        hb._register_parse_token = fake_register
+        self.assertEqual(1, hb.push_dynamic("546195", self._item(bvid="")))
+        rows = self.sent[0][1][0]["data"]["keyboard"]["content"]["rows"]
+        self.assertEqual(1, len(rows))                               # 没按钮
+        self.assertEqual([""], called)                               # 也走了登记（空 bvid → ""）
+        self.assertEqual("", hb._register_parse_token(("group", "123"), "", "t"))
+
+    def test_invalid_bvid_returns_empty(self):
+        self.assertEqual("", hb._register_parse_token(("group", "123"), "not-a-bvid", "t"))
+        self.assertEqual("", hb._register_parse_token(("group", "123"), None, "t"))
+
+    def test_register_parse_token_calls_pending_put_url(self):
+        import types
+        from unittest import mock
+        calls = {}
+        pkg = types.ModuleType("video_parser_core")
+        pkg.__path__ = []
+        mod = types.ModuleType("video_parser_core.pending")
+
+        def put_url(url, *, group_id="", title=""):
+            calls["args"] = (url, group_id, title)
+            return "tok12345"
+
+        mod.put_url = put_url
+        with mock.patch.dict(sys.modules, {"video_parser_core": pkg,
+                                           "video_parser_core.pending": mod}):
+            tok = hb._register_parse_token(("group", "123"), "BV1xx411c7mD", "视频标题")
+        self.assertEqual("tok12345", tok)
+        self.assertEqual(("https://www.bilibili.com/video/BV1xx411c7mD", "123", "视频标题"),
+                         calls["args"])
+
+    def test_register_parse_token_import_failure_returns_empty(self):
+        # 没有 video_parser_core.pending → 返回 ""，推送照常（不抛异常）
+        import builtins
+        real_import = builtins.__import__
+
+        def fake_import(name, *a, **k):
+            if name.startswith("video_parser_core"):
+                raise ImportError("boom")
+            return real_import(name, *a, **k)
+
+        old = builtins.__import__
+        builtins.__import__ = fake_import
+        try:
+            self.assertEqual("", hb._register_parse_token(("group", "123"), "BV1xx411c7mD", "t"))
+        finally:
+            builtins.__import__ = old
+
+
 

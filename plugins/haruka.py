@@ -55,6 +55,7 @@ from utils.api import http_get, send_message
 from utils.command_registry import CommandRegistry
 from utils.config import get_bot_name, get_bot_qq, get_config, get_master_qq
 from utils.plugin_toggle import is_enabled as _pt_enabled, set_enabled as _pt_set
+from utils.timeutil import log_stamp as _tz_log_stamp
 
 # ============================================================================
 # SDK 元数据
@@ -732,8 +733,27 @@ class _BiliClient:
             self._apply_cookie(self._session)
             return self._session
 
+    @staticmethod
+    def _shared_cookie() -> dict:
+        """共享 cookie 池里的 B站登录态（与视频解析同一份，扫码登录都写这里）。"""
+        repo = os.environ.get("ASTERCORE_HOME") or os.path.dirname(os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__))))
+        path = os.path.join(repo, "data", "cookies", "bilibili_credential.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f) or {}
+        except Exception:
+            return {}
+        keys = ("SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5",
+                "buvid3", "buvid4", "sid", "b_nut", "bsource", "_uuid")
+        return {k: str(d[k]) for k in keys if d.get(k)}
+
     def _apply_cookie(self, session):
         cookie = str(cfgv("net.cookie", "") or "").strip()
+        if not cookie:
+            # 没单独配就共用视频解析的 B站登录态
+            shared = self._shared_cookie()
+            cookie = "; ".join(f"{k}={v}" for k, v in shared.items())
         if cookie != self._cookie_sig:
             # 配置里的 cookie 变了（含清空）：先丢掉旧 cookie，再按新值重设
             try:
@@ -948,6 +968,67 @@ def _first_pic_src(items):
     return ""
 
 
+def _pics_src(items, limit=3):
+    """从 pics/items 列表里取前 limit 个图片 URL"""
+    out = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        for key in ("src", "url"):
+            value = item.get(key)
+            if value:
+                out.append(str(value))
+                break
+        if len(out) >= limit:
+            break
+    return out
+
+
+_IMG_SIZE_CACHE = {}
+
+
+def _img_size(url, timeout=8):
+    """下载图片测尺寸（官方 markdown 图片必须带 #宽px #高px，否则只显示 alt）。
+
+    拿不到就返回 None，卡片里就不放这张图（不影响文字/按钮）。
+    """
+    url = str(url or "")
+    if not url:
+        return None
+    if url in _IMG_SIZE_CACHE:
+        return _IMG_SIZE_CACHE[url]
+    try:
+        import requests
+        from io import BytesIO
+        from PIL import Image
+        resp = requests.get(url, timeout=timeout, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+            "Referer": "https://www.bilibili.com/",
+        })
+        resp.raise_for_status()
+        im = Image.open(BytesIO(resp.content))
+        w, h = im.size
+        if w and h and w > 640:                 # 太宽就按比例缩到 640，省流量也不撑版面
+            h = int(h * 640 / w)
+            w = 640
+        size = (int(w), int(h))
+        if len(_IMG_SIZE_CACHE) > 200:
+            _IMG_SIZE_CACHE.clear()
+        _IMG_SIZE_CACHE[url] = size
+        return size
+    except Exception:
+        _IMG_SIZE_CACHE[url] = None
+        return None
+
+
+def _img_tag(url):
+    size = _img_size(url)
+    if not size:
+        return ""
+    return f"![图片 #{size[0]}px #{size[1]}px]({url})"
+
+
 def normalize_dynamic_full(item):
     """完整动态接口的一条 item → 统一结构；无法识别返回 None"""
     if not isinstance(item, dict):
@@ -975,9 +1056,12 @@ def normalize_dynamic_full(item):
     if isinstance(draw, dict):
         cover = cover or _first_pic_src(draw.get("items"))
     archive = major.get("archive") or {}
+    bvid = ""
     if isinstance(archive, dict):
         title = title or str(archive.get("title") or "").strip()
         cover = cover or str(archive.get("cover") or "")
+        # B4：投稿类动态带 bvid → 推送卡片可加「解析视频」按钮
+        bvid = str(archive.get("bvid") or "").strip()
     article = major.get("article") or {}
     if isinstance(article, dict):
         title = title or str(article.get("title") or "").strip()
@@ -989,6 +1073,18 @@ def normalize_dynamic_full(item):
         cover = cover or str(common.get("cover") or "")
         title = title or str(common.get("title") or "").strip()
 
+    covers = []
+    if isinstance(opus, dict):
+        covers += _pics_src(opus.get("pics"))
+    if isinstance(draw, dict):
+        covers += _pics_src(draw.get("items"))
+    if isinstance(article, dict):
+        covers += [str(x) for x in (article.get("covers") or []) if x]
+    if isinstance(archive, dict) and archive.get("cover"):
+        covers.append(str(archive["cover"]))
+    covers = [c for c in dict.fromkeys(covers) if c][:3]
+    if not covers and cover:
+        covers = [cover]
     return {
         "id": dynamic_id,
         "uid": str(author.get("mid") or ""),
@@ -998,6 +1094,8 @@ def normalize_dynamic_full(item):
         "title": title,
         "text": text,
         "cover": cover,
+        "covers": covers,
+        "bvid": bvid,
         "url": f"https://t.bilibili.com/{dynamic_id}",
         "ts": int(author.get("pub_ts") or 0),
     }
@@ -1223,6 +1321,128 @@ def _wait_ws_ready(timeout=10.0):
         pass
 
 
+_OFFICIAL_GROUPS_CACHE = {"ts": 0.0, "ids": set()}
+
+
+def _official_group_ids() -> set:
+    """官方机器人已绑定的群号（qq_bindings.json，60 秒缓存）。
+
+    B站推送卡片只在官方在群的会话用：NapCat-only 群继续走原来的文本+图片，
+    否则卡片会被投递器降级成纯文本（没图、没链接按钮）——2026-12-02 用户反馈。
+    """
+    now = time.time()
+    cache = _OFFICIAL_GROUPS_CACHE
+    if cache["ts"] and now - cache["ts"] < 60:
+        return cache["ids"]
+    ids = set()
+    try:
+        inst = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        path = os.path.join(inst, "data", "qq_bindings.json")
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh) or {}
+        for _oid, g in (d.get("groups") or {}).items():
+            gid = str((g or {}).get("group_id") or "")
+            if gid:
+                ids.add(gid)
+    except Exception:
+        pass
+    cache["ts"] = now
+    cache["ids"] = ids
+    return ids
+
+
+def _use_card(target) -> bool:
+    """这个推送目标用不用 markdown 卡片（仅双接入 + 官方在群 + 群聊）。"""
+    if not _has_router():
+        return False
+    kind, ident = target
+    if kind != "group":
+        return False
+    try:
+        from utils.group_state import official_in_group
+        return official_in_group(str(ident))
+    except Exception:
+        return str(ident) in _official_group_ids()
+
+
+def _has_router():
+    """是否装了投递器（双接入）：装了才用官方 markdown 卡片，否则保持原来的文本推送。"""
+    try:
+        from utils.api import has_send_router
+        return bool(has_send_router())
+    except Exception:
+        return False
+
+
+def _now_str():
+    # 2026-12-04：改按北京时间（原来 time.localtime() 跟机器本地时区；
+    # 服务器若是 UTC，推送卡片上的时间会差 8 小时）
+    return _tz_log_stamp("%m-%d %H:%M")
+
+
+def _markdown_push(headline, meta, body, url, label, images=None, parse_token=""):
+    """B站推送的官方 markdown 卡片：标题（订阅名）/ 时间·分区 / 内容 / 底部跳转按钮。
+
+    action.type=0 是「跳转按钮」，data 就是链接，点了直接打开；
+    按钮 id 每张卡不同（之前用固定 id，客户端会回填旧按钮的数据）。
+
+    2026-12-23（B4）：`parse_token` 非空时再加一行「解析视频」指令按钮
+    （action.type=2 → 点了官方自动发「@机器人 看视频 <token>」→ 一键直发视频）。
+    """
+    lines = [f"### {headline}"]
+    if meta:
+        lines.append(f"> {meta}")
+    if body:
+        body = "\n".join("> " + ln for ln in str(body).splitlines() if ln.strip())
+        if body:
+            lines.append(body)
+    for pic in (images or [])[:3]:
+        tag = _img_tag(pic)          # 官方 markdown 图片必须带 #宽px #高px
+        if tag:
+            lines.append(tag)
+    rows = [{"buttons": [{
+        "id": f"bili_{int(time.time())}_{abs(hash(str(url))) % 100000}",
+        "render_data": {"label": label, "visited_label": label, "style": 1},
+        "action": {"type": 0, "data": str(url),
+                   "permission": {"type": 2},
+                   "unsupport_tips": f"请在浏览器打开：{url}"},
+    }]}]
+    if parse_token:
+        rows.append({"buttons": [{
+            "id": f"parse_{parse_token}",
+            "render_data": {"label": "解析视频", "visited_label": "解析视频", "style": 1},
+            "action": {"type": 2, "data": f"看视频 {parse_token}", "enter": True,
+                       "permission": {"type": 2},
+                       "unsupport_tips": "当前 QQ 版本不支持该按钮，请升级后重试"},
+        }]})
+    kb = {"content": {"rows": rows}}
+    return {"type": "markdown",
+            "data": {"content": "\n\n".join(lines), "keyboard": kb}}
+
+
+def _register_parse_token(target, bvid, title=""):
+    """B4：给推送卡片登记一个「待解析」URL token（按群绑定，24h）。
+
+    只在「官方 markdown 卡片」这条路上调用；`video_parser_core` 不可用 / 登记失败
+    都不影响推送 —— 返回 ""（卡片就不带「解析视频」按钮）。
+    """
+    bvid = str(bvid or "").strip()
+    if not re.fullmatch(r"BV[0-9A-Za-z]{10}", bvid):
+        return ""
+    try:
+        from video_parser_core.pending import put_url
+    except Exception as e:
+        _plog("warn", f"登记解析按钮失败（video_parser_core 不可用？）：{e}")
+        return ""
+    try:
+        gid = target[1] if isinstance(target, (tuple, list)) else target
+        return put_url(f"https://www.bilibili.com/video/{bvid}",
+                       group_id=str(gid), title=str(title or ""))
+    except Exception as e:
+        _plog("warn", f"登记解析按钮 token 失败：{e}")
+        return ""
+
+
 def _send_push(target, segments):
     """主动推送（没有触发事件，自己拼一个最小事件给 utils.api）
 
@@ -1290,9 +1510,17 @@ def push_live_on(uid, info, name=None):
         segments = []
         if allow_at and sub.get("at") and target[0] == "group":
             segments.append(_at_all_segment())
-        segments.append(_text_segment(text))
-        if cover:
-            segments.append(_image_segment(cover))
+        if _use_card(target):
+            # 双接入：官方 markdown 卡片（标题=订阅名，正文=标题，底部跳转按钮）
+            segments.append(_markdown_push(
+                f"{name} 开播了",
+                f"{_now_str()} · {_live_area(info)}",
+                str(info.get("title") or ""),
+                url, "进入直播间", images=[cover] if cover else None))
+        else:
+            segments.append(_text_segment(text))
+            if cover:
+                segments.append(_image_segment(cover))
         _send_push(target, segments)
         sent += 1
     if sent:
@@ -1316,7 +1544,14 @@ def push_live_off(uid, info, since=0, name=None):
     for target, _sub in _store.targets_for(uid, "live"):
         if not target_ok(target):
             continue
-        _send_push(target, [_text_segment(text)])
+        if _use_card(target):
+            seg = _markdown_push(
+                f"{name} 下播了",
+                f"{_now_str()} · {duration or '时长未知'}",
+                "", _live_url(info), "打开直播间")
+            _send_push(target, [seg])
+        else:
+            _send_push(target, [_text_segment(text)])
         sent += 1
     if sent:
         _plog("info", f"下播推送：{name}（{uid}）→ {sent} 个位置")
@@ -1347,10 +1582,20 @@ def push_dynamic(uid, item):
         segments = []
         if allow_at and sub.get("at") and target[0] == "group":
             segments.append(_at_all_segment())
-        segments.append(_text_segment(text))
-        if cover:
-            segments.append(_image_segment(cover))
-        _send_push(target, segments)
+        if _use_card(target):
+            # B4：带视频（archive.bvid）的动态 → 多一个「解析视频」指令按钮（每群一个 token）
+            parse_token = _register_parse_token(target, item.get("bvid"), title)
+            seg = _markdown_push(
+                f"{name} {item.get('kind') or '发布了新动态'}",
+                _now_str(), body, item.get("url") or "https://t.bilibili.com/", "查看动态",
+                images=item.get("covers") or ([cover] if cover else None),
+                parse_token=parse_token)
+            _send_push(target, [seg])
+        else:
+            segments.append(_text_segment(text))
+            if cover:
+                segments.append(_image_segment(cover))
+            _send_push(target, segments)
         sent += 1
     if sent:
         _plog("info", f"动态推送：{name}（{uid}）→ {item.get('url')} → {sent} 个位置")
@@ -1942,6 +2187,18 @@ def _cmd_test(event, raw, keyword):
         "cover": "",
         "url": "https://t.bilibili.com/",
     }
+    gid = str(event.get("group_id") or "")
+    _card_ok = False
+    try:
+        from utils.group_state import official_in_group
+        _card_ok = _has_router() and official_in_group(gid)
+    except Exception:
+        _card_ok = _has_router() and gid in _official_group_ids()
+    if _card_ok:
+        send_message(event, [_markdown_push(
+            f"{sample['name']} {sample['kind']}", _now_str(),
+            sample["text"], sample["url"], "查看动态")])
+        return True
     text = format_push(cfgv("templates.dynamic", _DEFAULTS["templates"]["dynamic"]),
                        name=sample["name"], uid=uid or "-", kind=sample["kind"],
                        text=sample["text"], title="", url=sample["url"])
