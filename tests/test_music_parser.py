@@ -155,6 +155,34 @@ class CommandTest(_Base):
         self.assertEqual([("abcdef", 2), ("abcdef", 2), ("r", "abcdef")], picked)
 
 
+class TokenlessCommandTest(_Base):
+    def test_tokenless_pick_and_voice_use_latest_chat_session(self):
+        sess = self._search()
+        token = sess["token"]
+        picked = []
+        with mock.patch.object(mp, "_start_pick", side_effect=lambda e, t, i: picked.append(("pick", t, i)) or True), \
+             mock.patch.object(mp, "_start_voice", side_effect=lambda e, t, i: picked.append(("voice", t, i)) or True):
+            self.assertTrue(mp.handle(_ev("点歌选 2")))
+            self.assertTrue(mp.handle(_ev("点歌语音 3")))
+        self.assertEqual([("pick", token, 2), ("voice", token, 3)], picked)
+
+    def test_tokenless_without_session_ignored(self):
+        self.assertFalse(mp.handle(_ev("点歌选 1")))
+        self.assertFalse(mp.handle(_ev("点歌语音 1")))
+        sess = self._search()
+        tok = sess["token"]
+        sess["ts"] = time.time() - 100000
+        self.assertFalse(mp.handle(_ev("点歌选 1")))
+
+    def test_legacy_token_commands_still_work(self):
+        sess = self._search()
+        token = sess["token"]
+        picked = []
+        with mock.patch.object(mp, "_start_pick", side_effect=lambda e, t, i: picked.append(("pick", t, i)) or True):
+            self.assertTrue(mp.handle(_ev("点歌选 %s 4" % token)))
+        self.assertEqual([("pick", token, 4)], picked)
+
+
 class MultiPrefixTest(_Base):
     def test_default_aliases(self):
         caps = []
@@ -248,11 +276,11 @@ class ListCardTest(_Base):
         # 每首歌下面两个蓝色指令文字：序号N / 语音N（urlencode 的 cmd-input）
         pairs = re.findall(r'<qqbot-cmd-input text="([^"]+)" show="([^"]+)" reference="false" />', content)
         self.assertEqual(20, len(pairs))
-        self.assertEqual("点歌选 %s 1" % token, unquote(pairs[0][0]))
+        self.assertEqual("点歌选 1", unquote(pairs[0][0]))
         self.assertEqual("就这首", unquote(pairs[0][1]))
-        self.assertEqual("点歌语音 %s 1" % token, unquote(pairs[1][0]))
+        self.assertEqual("点歌语音 1", unquote(pairs[1][0]))
         self.assertEqual("语音", unquote(pairs[1][1]))
-        self.assertEqual("点歌选 %s 10" % token, unquote(pairs[18][0]))
+        self.assertEqual("点歌选 10", unquote(pairs[18][0]))
         self.assertEqual("语音", unquote(pairs[19][1]))
         self.assertEqual(["就这首", "语音"] * 10, [unquote(p[1]) for p in pairs])
         self.assertIn("%20", pairs[0][0])           # 空格 urlencode
@@ -267,9 +295,9 @@ class ListCardTest(_Base):
         content = self.sent[0][0]["data"]["content"]
         pairs = re.findall(r'<qqbot-cmd-input text="([^"]+)" show="([^"]+)" reference="false" />', content)
         self.assertEqual(10, len(pairs))
-        self.assertEqual("点歌语音 %s 1" % token, unquote(pairs[0][0]))
+        self.assertEqual("点歌语音 1", unquote(pairs[0][0]))
         self.assertEqual("就这首", unquote(pairs[0][1]))
-        self.assertEqual("点歌语音 %s 10" % token, unquote(pairs[9][0]))
+        self.assertEqual("点歌语音 10", unquote(pairs[9][0]))
         self.assertNotIn("点歌选", content)
 
     def test_deliver_skips_card_when_napcat_absent(self):
@@ -323,9 +351,9 @@ class ListCardTest(_Base):
             self.assertTrue(mp.handle(_ev("序号2")))
             self.assertTrue(mp.handle(_ev("语音2")))
             self.assertTrue(mp.handle(_ev("序号 3")))
-            self.assertFalse(mp.handle(_ev("序号2", user="99999")))   # 别人没有 session
+            self.assertTrue(mp.handle(_ev("序号2", user="99999")))    # 同会话别人也能用最近一次列表
             self.assertFalse(mp.handle(_ev("语音2", group="80000")))
-        self.assertEqual([("pick", token, 2), ("voice", token, 2), ("pick", token, 3)], picked)
+        self.assertEqual([("pick", token, 2), ("voice", token, 2), ("pick", token, 3), ("pick", token, 2)], picked)
 
     def test_not_found(self):
         mp._api_get = lambda path, params: {"code": 200, "data": []}
@@ -396,9 +424,9 @@ class PickTest(_Base):
         picked = []
         with mock.patch.object(mp, "_start_pick", side_effect=lambda e, t, i: picked.append((t, i)) or True):
             self.assertTrue(mp.handle(_ev("1")))
-            self.assertFalse(mp.handle(_ev("1", user="99999")))     # 别人数字不接管
+            self.assertTrue(mp.handle(_ev("1", user="99999")))      # 同会话别人也能用最近一次列表
             self.assertFalse(mp.handle(_ev("1", group="80000")))
-        self.assertEqual([(token, 1)], picked)
+        self.assertEqual([(token, 1), (token, 1)], picked)
 
     def test_notice_no_url(self):
         self.detail = dict(DETAIL, url="", notice="该歌曲暂无播放链接", link="http://link")
