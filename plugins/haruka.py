@@ -1400,22 +1400,23 @@ def _markdown_push(headline, meta, body, url, label, images=None, parse_token=""
         tag = _img_tag(pic)          # 官方 markdown 图片必须带 #宽px #高px
         if tag:
             lines.append(tag)
-    rows = [{"buttons": [{
+    buttons = [{
         "id": f"bili_{int(time.time())}_{abs(hash(str(url))) % 100000}",
         "render_data": {"label": label, "visited_label": label, "style": 1},
         "action": {"type": 0, "data": str(url),
                    "permission": {"type": 2},
                    "unsupport_tips": f"请在浏览器打开：{url}"},
-    }]}]
+    }]
     if parse_token:
-        rows.append({"buttons": [{
+        # 2026-12-23：两个按钮放同一行（不再占两行）
+        buttons.append({
             "id": f"parse_{parse_token}",
             "render_data": {"label": "解析视频", "visited_label": "解析视频", "style": 1},
             "action": {"type": 2, "data": f"看视频 {parse_token}", "enter": True,
                        "permission": {"type": 2},
                        "unsupport_tips": "当前 QQ 版本不支持该按钮，请升级后重试"},
-        }]})
-    kb = {"content": {"rows": rows}}
+        })
+    kb = {"content": {"rows": [{"buttons": buttons}]}}
     return {"type": "markdown",
             "data": {"content": "\n\n".join(lines), "keyboard": kb}}
 

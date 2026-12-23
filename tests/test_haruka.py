@@ -875,10 +875,12 @@ class ParseButtonTest(unittest.TestCase):
         seg = hb._markdown_push("标题", "meta", "body", "https://t.bilibili.com/1",
                                 "查看动态", parse_token="tok12345")
         rows = seg["data"]["keyboard"]["content"]["rows"]
-        self.assertEqual(2, len(rows))
-        jump = rows[0]["buttons"][0]
+        self.assertEqual(1, len(rows))                       # 两个按钮同一行
+        btns = rows[0]["buttons"]
+        self.assertEqual(2, len(btns))
+        jump = btns[0]
         self.assertEqual(0, jump["action"]["type"])
-        btn = rows[1]["buttons"][0]
+        btn = btns[1]
         self.assertEqual("解析视频", btn["render_data"]["label"])
         self.assertEqual(f"parse_tok12345", btn["id"])
         self.assertEqual(2, btn["action"]["type"])
@@ -898,8 +900,9 @@ class ParseButtonTest(unittest.TestCase):
         seg = self.sent[0][1][0]
         self.assertEqual("markdown", seg["type"])
         rows = seg["data"]["keyboard"]["content"]["rows"]
-        self.assertEqual(2, len(rows))
-        self.assertEqual("看视频 tok12345", rows[1]["buttons"][0]["action"]["data"])
+        self.assertEqual(1, len(rows))                       # 同一行两个按钮
+        self.assertEqual(2, len(rows[0]["buttons"]))
+        self.assertEqual("看视频 tok12345", rows[0]["buttons"][1]["action"]["data"])
 
     def test_push_dynamic_without_bvid_has_no_parse_button(self):
         called = []
