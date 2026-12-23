@@ -313,6 +313,16 @@ def handle_event(event):
             except Exception as _e:
                 print(f"[状态] 处理失败: {_e}")
 
+        # ===== 实例在线状态指令（#在线状态）：2026-12-24，读 online-watch 的状态文件 =====
+        # 同样放在插件链之前（同 #状态）；群/私聊都能发，仅主人/管理员有结果
+        if event.get("post_type") == "message":
+            try:
+                from utils.instance_status import try_handle as _try_inst_status
+                if _try_inst_status(event):
+                    return
+            except Exception as _e:
+                print(f"[在线状态] 处理失败: {_e}")
+
         # ===== 消息处理管线（阶段 1/2）=====
         # WS payload → 协议适配器转 NestEvent → 词库等老插件链 → 内置 NoneBot 注入
         # 老插件先跑（字母序、首个返回 True 独占），未处理时才交给 NoneBot，

@@ -130,3 +130,83 @@ def render_status(title, subtitle, rows, out_path=None, footer=None, avatar=None
         out_path = os.path.join(out_dir, f"status_{int(time.time() * 1000)}.png")
     img.save(out_path, "PNG")
     return out_path
+
+
+_STATE_TXT = {"on": "在线", "off": "离线", "unknown": "未知"}
+
+
+def render_instance_status(model, out_path=None):
+    """实例在线状态卡片（750×1000）—— 与 render_status 同一套白卡风格。
+
+    model: utils.instance_status.build_card_model() 的返回：
+      {title, subtitle, warn, footer,
+       blocks:[{name, sub, overall: on|off|unknown, state_label,
+                chips:[{label, state}], note}]}
+    """
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([0, 0, W - 1, H - 1], radius=28, fill="#ffffff",
+                        outline="#e6ebf3", width=2)
+
+    title = model.get("title") or "实例在线状态"
+    av_size, av_x, av_y = 78, PAD, PAD + 4
+    d.rounded_rectangle([av_x, av_y, av_x + av_size, av_y + av_size], radius=22, fill="#eef2f9")
+    d.text((av_x + av_size / 2, av_y + av_size / 2), title[:1],
+           font=_font(True, 36), fill="#9fb0c4", anchor="mm")
+    tx = av_x + av_size + 20
+    d.text((tx, av_y + 4), title, font=_font(True, 30), fill="#1b2432")
+    d.text((tx, av_y + 46), model.get("subtitle") or "", font=_font(False, 16), fill="#5d6b7c")
+
+    top = av_y + av_size + 20
+    d.line([PAD, top, W - PAD, top], fill="#eef1f6", width=2)
+
+    footer_y = H - 46
+    warn = model.get("warn") or ""
+    bottom = footer_y - (44 if warn else 18)
+    blocks = model.get("blocks") or []
+    n = max(1, len(blocks))
+    bh = max(150.0, (bottom - top - 4) / n)
+    for i, b in enumerate(blocks):
+        y = top + 4 + i * bh
+        d.text((PAD + 2, y + 6), b.get("name") or "", font=_font(True, 26), fill="#1b2432")
+        d.text((PAD + 2, y + 42), b.get("sub") or "", font=_font(False, 15), fill="#8b97a6")
+        # 整体状态胶囊（右上）
+        oc = {"on": "#22c55e", "off": "#ef4444", "unknown": "#94a3b8"}.get(
+            b.get("overall"), "#94a3b8")
+        lbl = b.get("state_label") or ""
+        wl = int(d.textlength(lbl, font=_font(False, 15))) + 28
+        d.rounded_rectangle([W - PAD - wl, y + 10, W - PAD, y + 40], radius=15, fill=oc)
+        d.text((W - PAD - wl / 2, y + 25), lbl, font=_font(False, 15),
+               fill="#ffffff", anchor="mm")
+        # 三通道小胶囊
+        chips = b.get("chips") or []
+        gap = 10
+        cw = (W - 2 * PAD - gap * (max(1, len(chips)) - 1)) / max(1, len(chips))
+        for j, c in enumerate(chips):
+            cx = PAD + j * (cw + gap)
+            cy = y + 78
+            ch = 40
+            st = c.get("state")
+            bg, fg = {"on": ("#e9f8f0", "#15803d"), "off": ("#fdecec", "#b91c1c")}.get(
+                st, ("#f2f4f8", "#64748b"))
+            d.rounded_rectangle([cx, cy, cx + cw, cy + ch], radius=12, fill=bg)
+            txt = f"{c.get('label')} {_STATE_TXT.get(st, '未知')}"
+            d.text((cx + cw / 2, cy + ch / 2), txt, font=_font(False, 18),
+                   fill=fg, anchor="mm")
+        note = b.get("note") or ""
+        if note:
+            d.text((PAD + 2, y + 124), note, font=_font(False, 15), fill="#b45309")
+        if i < n - 1:
+            d.line([PAD, y + bh - 4, W - PAD, y + bh - 4], fill="#f1f4f9", width=1)
+
+    if warn:
+        d.text((W / 2, footer_y - 28), warn, font=_font(False, 15), fill="#b45309", anchor="mm")
+    d.text((W / 2, footer_y), model.get("footer") or "", font=_font(False, 15),
+           fill="#8b97a6", anchor="mm")
+
+    if out_path is None:
+        out_dir = os.path.join(_BASE, "data", "status_img")
+        os.makedirs(out_dir, exist_ok=True)
+        out_path = os.path.join(out_dir, f"instances_{int(time.time() * 1000)}.png")
+    img.save(out_path, "PNG")
+    return out_path

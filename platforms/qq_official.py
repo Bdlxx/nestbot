@@ -2985,6 +2985,7 @@ class QQOfficialRuntime:
         "/解绑群号 — 解除本群群号绑定\n"
         "/我的ID — 查看 openid 与绑定状态\n"
         "/#状态 — 本群插件开关状态图\n"
+        "/#在线状态 — 所有实例在线状态（主人/管理员）\n"
         "/命令表 — 私聊主人查看命令表\n"
         "/指令 — 显示这份指令列表",
         "【词库】\n"
@@ -3054,6 +3055,14 @@ class QQOfficialRuntime:
                     return
             except Exception as e:
                 _log(f"#状态 处理失败: {type(e).__name__}: {e}")
+
+        # 实例在线状态（2026-12-24，读 online-watch 状态；群/私聊都行，仅主人/管理员）
+        try:
+            from utils.instance_status import try_handle as _try_inst_status
+            if _try_inst_status(event):
+                return
+        except Exception as e:
+            _log(f"#在线状态 处理失败: {type(e).__name__}: {e}")
 
         # 主人私聊「命令表」
         if mt == "private" and raw == "/命令表" and self._is_privileged(event):
