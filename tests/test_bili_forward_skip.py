@@ -104,6 +104,18 @@ class SkipForwardDynamicTest(unittest.TestCase):
         self.assertIn("SkipParseException", seg)
         self.assertIn("raise SkipParseException", seg)
 
+    def test_parse_dynamic_includes_text_content(self):
+        """图文动态：正文要作为 TextContent 放进 contents（否则只发图没有文）。"""
+        path = os.path.join(_SRC, "video_parser_core", "parsers", "bilibili", "__init__.py")
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        tree = ast.parse(src)
+        fn = next(n for n in ast.walk(tree)
+                  if isinstance(n, ast.AsyncFunctionDef) and n.name == "parse_dynamic")
+        seg = ast.get_source_segment(src, fn) or ""
+        self.assertIn("TextContent(", seg)
+        self.assertLess(seg.index("TextContent("), seg.index("for image_url in dynamic_info.image_urls"))
+
     def test_main_catches_skip_before_generic(self):
         path = os.path.join(_SRC, "video_parser_core", "main.py")
         with open(path, encoding="utf-8") as f:
