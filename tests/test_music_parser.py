@@ -385,7 +385,7 @@ class PickTest(_Base):
         with mock.patch.object(mp, "_send_napcat_json", side_effect=lambda e, a: got.append(a) or True), \
              mock.patch.object(mp, "_send_voice", side_effect=lambda e, d: got.append("voice") or True):
             mp._do_pick(_ev("点歌选 %s 1" % token), token, 1)
-        self.assertNotIn(token, mp._SESSIONS)
+        self.assertIn(token, mp._SESSIONS)             # 选中后 session 保留，之后还能点语音
         self.assertNotIn("voice", got)                 # 就这首只发卡片
         arkcalls = [p for p in self.calls if p[0] == "qq-musicark"]
         self.assertEqual(1, len(arkcalls))
@@ -395,6 +395,19 @@ class PickTest(_Base):
         self.assertEqual("RyaVocal", params["singer"])
         self.assertEqual("http://m/1.mp3", params["url"])
         self.assertEqual("https://music.163.com/song?id=1", params["jump"])   # jump 也去 #/，防 video_parser ncm 误匹配
+
+    def test_voice_after_pick_works(self):
+        """点歌选 1 之后不消费 session：再点歌语音 1 还能出语音。"""
+        sess = self._search()
+        token = sess["token"]
+        got = []
+        with mock.patch.object(mp, "_send_napcat_json", side_effect=lambda e, a: got.append("card") or True), \
+             mock.patch.object(mp, "_send_voice", side_effect=lambda e, d: got.append("voice") or True):
+            mp._do_pick(_ev("点歌选 1"), token, 1)
+            self.assertIn(token, mp._SESSIONS)
+            self.assertEqual(token, mp._latest_token(_ev("x")))     # 无 token 指令还能找到列表
+            mp._do_voice(_ev("点歌语音 1"), token, 1)
+        self.assertEqual(["card", "voice"], got)
 
     def test_ark_jump_normalized(self):
         self._fake_api()
