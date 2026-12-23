@@ -1060,7 +1060,7 @@ def normalize_dynamic_full(item):
     if isinstance(archive, dict):
         title = title or str(archive.get("title") or "").strip()
         cover = cover or str(archive.get("cover") or "")
-        # B4：投稿类动态带 bvid → 推送卡片可加「解析视频」按钮
+        # B4：投稿类动态带 bvid → 推送卡片可加「看视频」按钮
         bvid = str(archive.get("bvid") or "").strip()
     article = major.get("article") or {}
     if isinstance(article, dict):
@@ -1386,7 +1386,7 @@ def _markdown_push(headline, meta, body, url, label, images=None, parse_token=""
     action.type=0 是「跳转按钮」，data 就是链接，点了直接打开；
     按钮 id 每张卡不同（之前用固定 id，客户端会回填旧按钮的数据）。
 
-    2026-12-23（B4）：`parse_token` 非空时再加一行「解析视频」指令按钮
+    2026-12-23（B4）：`parse_token` 非空时再加一行「看视频」指令按钮
     （action.type=2 → 点了官方自动发「@机器人 看视频 <token>」→ 一键直发视频）。
     """
     lines = [f"### {headline}"]
@@ -1411,7 +1411,7 @@ def _markdown_push(headline, meta, body, url, label, images=None, parse_token=""
         # 2026-12-23：两个按钮放同一行（不再占两行）
         buttons.append({
             "id": f"parse_{parse_token}",
-            "render_data": {"label": "解析视频", "visited_label": "解析视频", "style": 1},
+            "render_data": {"label": "看视频", "visited_label": "看视频", "style": 1},
             "action": {"type": 2, "data": f"看视频 {parse_token}", "enter": True,
                        "permission": {"type": 2},
                        "unsupport_tips": "当前 QQ 版本不支持该按钮，请升级后重试"},
@@ -1425,7 +1425,7 @@ def _register_parse_token(target, bvid, title=""):
     """B4：给推送卡片登记一个「待解析」URL token（按群绑定，24h）。
 
     只在「官方 markdown 卡片」这条路上调用；`video_parser_core` 不可用 / 登记失败
-    都不影响推送 —— 返回 ""（卡片就不带「解析视频」按钮）。
+    都不影响推送 —— 返回 ""（卡片就不带「看视频」按钮）。
     """
     bvid = str(bvid or "").strip()
     if not re.fullmatch(r"BV[0-9A-Za-z]{10}", bvid):
@@ -1585,7 +1585,7 @@ def push_dynamic(uid, item):
             segments.append(_at_all_segment())
         is_group = target[0] == "group"
         # B4：带视频（archive.bvid）的动态 → 每个群登记一个 URL token。
-        #   有官方机器人的群：卡片多一行「解析视频」指令按钮；
+        #   有官方机器人的群：卡片多一行「看视频」指令按钮；
         #   没有官方机器人的群（走文本推送）：内容下方加一行文本命令「看视频 <token>」。
         parse_token = _register_parse_token(target, item.get("bvid"), title) if is_group else ""
         if _use_card(target):

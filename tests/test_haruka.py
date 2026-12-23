@@ -826,7 +826,7 @@ if __name__ == "__main__":
 
 
 class ParseButtonTest(unittest.TestCase):
-    """B4（2026-12-23）：B站推送卡片上的「解析视频」按钮 + archive.bvid 提取。"""
+    """B4（2026-12-23）：B站推送卡片上的「看视频」按钮 + archive.bvid 提取。"""
 
     def setUp(self):
         self.store = hb._Store(os.path.join(tempfile.mkdtemp(prefix="haruka-btn-"), "d.json"))
@@ -881,7 +881,7 @@ class ParseButtonTest(unittest.TestCase):
         jump = btns[0]
         self.assertEqual(0, jump["action"]["type"])
         btn = btns[1]
-        self.assertEqual("解析视频", btn["render_data"]["label"])
+        self.assertEqual("看视频", btn["render_data"]["label"])
         self.assertEqual(f"parse_tok12345", btn["id"])
         self.assertEqual(2, btn["action"]["type"])
         self.assertEqual("看视频 tok12345", btn["action"]["data"])
