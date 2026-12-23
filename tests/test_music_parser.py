@@ -55,11 +55,13 @@ class _Base(unittest.TestCase):
         self._orig_send = mp.send_message
         self._orig_api = mp._api_get
         self._orig_pt = mp._pt_enabled
+        self._orig_use_card = mp._use_card
         self.sent = []
         mp._CONFIG = mp._deep_merge(copy.deepcopy(mp.DEFAULT_CONFIG),
                                     {"settings": {"api_key": "sk-test", "min_interval_sec": 0}})
         mp.send_message = lambda event, message: self.sent.append(message)
         mp._pt_enabled = lambda gid, key: True
+        mp._use_card = lambda event: True
         mp._SESSIONS.clear()
         mp._LAST.clear()
         mp._LAST_API_AT.clear()
@@ -72,6 +74,7 @@ class _Base(unittest.TestCase):
         mp.send_message = self._orig_send
         mp._api_get = self._orig_api
         mp._pt_enabled = self._orig_pt
+        mp._use_card = self._orig_use_card
         mp._SESSIONS.clear()
         mp._LAST.clear()
         mp._LAST_API_AT.clear()
@@ -148,60 +151,95 @@ class CommandTest(_Base):
         self.assertEqual([("abcdef", 2), ("abcdef", 2), ("r", "abcdef")], picked)
 
 
+class VoiceCommandTest(_Base):
+    def test_voice_regex_and_start(self):
+        seen = []
+        with mock.patch.object(mp, "_start_voice", side_effect=lambda e, t, i: seen.append((t, i)) or True):
+            self.assertTrue(mp.handle(_ev("点歌语音 abcdef 2")))
+            ev = _ev("@依星 点歌语音 abcdef 2", segs=[
+                {"type": "at", "data": {"qq": "740979632"}},
+                {"type": "text", "data": {"text": " 点歌语音 abcdef 2"}}])
+            self.assertTrue(mp.handle(ev))
+        self.assertEqual([("abcdef", 2), ("abcdef", 2)], seen)
+
+    def test_do_voice_sends_voice_only_keeps_session(self):
+        sess = self._search()
+        token = sess["token"]
+        got = []
+        with mock.patch.object(mp, "_send_napcat_json", side_effect=lambda e, a: got.append("card") or True), \
+             mock.patch.object(mp, "_send_voice", side_effect=lambda e, d: got.append("voice") or True):
+            mp._do_voice(_ev("点歌语音 %s 2" % token), token, 2)
+        self.assertEqual(["voice"], got)
+        self.assertIn(token, mp._SESSIONS)        # 语音不消费 session
+
+    def test_do_voice_expired(self):
+        sess = self._search()
+        token = sess["token"]
+        sess["ts"] = time.time() - 100000
+        self.sent.clear()
+        mp._do_voice(_ev("x"), token, 1)
+        self.assertIn("过期", str(self.sent[-1]))
+
+    def test_do_voice_wrong_scope(self):
+        sess = self._search()
+        token = sess["token"]
+        self.sent.clear()
+        mp._do_voice(_ev("x", group="80000"), token, 1)
+        self.assertEqual([], self.sent)
+
+
 class ListCardTest(_Base):
     def test_markdown_list(self):
+        from urllib.parse import unquote
+        import re
         sess = self._search()
         self.assertIsNotNone(sess)
+        token = sess["token"]
         msg = self.sent[0]
         self.assertIsInstance(msg, list)
         self.assertEqual("markdown", msg[0]["type"])
+        self.assertNotIn("keyboard", msg[0]["data"])
         content = msg[0]["data"]["content"]
         self.assertIn("♫ 网易云点歌 ♫", content)
         self.assertIn("共 10 首", content)
-        self.assertIn("01. [晴天](https://music.163.com/song?id=1) ↗", content)
-        self.assertIn("🎤 歌手1", content)
-        self.assertIn("💿 专辑1", content)
-        self.assertIn("10. ", content)
+        self.assertIn("01. 晴天 - 歌手1", content)
+        self.assertIn("10. 歌10 - 歌手10", content)
+        # 列表只显示 歌名 + 歌手（不要专辑/音质/时长/链接）
+        self.assertNotIn("专辑", content)
+        self.assertNotIn("标准音质", content)
+        self.assertNotIn("💿", content)
+        self.assertNotIn("🎧", content)
+        self.assertNotIn("music.163.com", content)
+        # 每首歌下面两个蓝色指令文字：序号N / 语音N（urlencode 的 cmd-input）
+        pairs = re.findall(r'<qqbot-cmd-input text="([^"]+)" show="([^"]+)" reference="false" />', content)
+        self.assertEqual(20, len(pairs))
+        self.assertEqual("点歌选 %s 1" % token, unquote(pairs[0][0]))
+        self.assertEqual("序号1", unquote(pairs[0][1]))
+        self.assertEqual("点歌语音 %s 1" % token, unquote(pairs[1][0]))
+        self.assertEqual("语音1", unquote(pairs[1][1]))
+        self.assertEqual("点歌选 %s 10" % token, unquote(pairs[18][0]))
+        self.assertEqual("语音10", unquote(pairs[19][1]))
+        self.assertIn("%20", pairs[0][0])           # 空格 urlencode
 
-    def test_netease_link_no_hash(self):
-        """网易云链接去掉 /#/ —— video_parser 的 ncm 正则匹配 music.163.com/#/song?id=…"""
-        self._search()
-        content = self.sent[0][0]["data"]["content"]
-        self.assertNotIn("/#/song", content)
-        self.assertIn("https://music.163.com/song?id=1", content)
-        self.assertEqual("https://music.163.com/song?id=1",
-                         mp._norm_link("https://music.163.com/#/song?id=1"))
-
-    def test_keyboard_structure(self):
+    def test_list_text_fallback_when_no_official(self):
+        mp._use_card = lambda event: False
         sess = self._search()
-        token = sess["token"]
-        kb = self.sent[0][0]["data"]["keyboard"]
-        rows = kb["content"]["rows"]
-        self.assertLessEqual(len(rows), 5)
-        for row in rows:
-            self.assertLessEqual(len(row["buttons"]), 5)
-        btns = [b for r in rows[:-1] for b in r["buttons"]]
-        self.assertEqual(10, len(btns))
-        self.assertEqual("点歌选 %s 1" % token, btns[0]["action"]["data"])
-        self.assertEqual("点歌选 %s 10" % token, btns[9]["action"]["data"])
-        self.assertEqual(2, btns[0]["action"]["type"])
-        self.assertTrue(btns[0]["action"]["enter"])
-        self.assertEqual({"type": 2}, btns[0]["action"]["permission"])
-        self.assertEqual("music_%s_1" % token, btns[0]["id"])
-        rbtn = rows[-1]["buttons"][0]
-        self.assertEqual("刷新列表 %s" % token, rbtn["action"]["data"])
-        # token 唯一、存在 session
-        self.assertIn(token, mp._SESSIONS)
-        self.assertEqual("netease", sess["platform"])
+        self.assertIsNotNone(sess)
+        msg = self.sent[0]
+        self.assertIsInstance(msg, str)
+        self.assertIn("♫ 网易云点歌 ♫", msg)
+        self.assertIn("01. 晴天 - 歌手1", msg)
+        self.assertNotIn("qqbot-cmd-input", msg)
+        self.assertNotIn("<", msg)
+        # 纯文本仍可回序号（session 存在）
+        self.assertIn(sess["token"], mp._SESSIONS)
 
     def test_custom_max_results(self):
         mp._CONFIG["settings"]["max_results"] = 3
-        sess = self._search()
+        self._search()
         content = self.sent[0][0]["data"]["content"]
         self.assertNotIn("04. ", content)
-        kb = self.sent[0][0]["data"]["keyboard"]
-        btns = [b for r in kb["content"]["rows"][:-1] for b in r["buttons"]]
-        self.assertEqual(3, len(btns))
+        self.assertEqual(6, content.count("qqbot-cmd-input"))   # 3 首 × 2
 
     def test_not_found(self):
         mp._api_get = lambda path, params: {"code": 200, "data": []}
@@ -366,19 +404,17 @@ class SchemaTest(unittest.TestCase):
         self.assertEqual("开启点歌", mp.DEFAULT_CONFIG["commands"]["enable"])
         self.assertEqual("关闭点歌", mp.DEFAULT_CONFIG["commands"]["disable"])
 
-    def test_keyboard_max_rows(self):
-        items = ITEMS * 2
-        kb = mp.build_keyboard("tok123", items[:20])
-        self.assertLessEqual(len(kb["content"]["rows"]), 5)
-        for row in kb["content"]["rows"]:
-            self.assertLessEqual(len(row["buttons"]), 5)
+    def test_cmd_input_encoding(self):
+        from urllib.parse import unquote
+        tag = mp._cmd_input("点歌选 tok123 1", "序号1")
+        self.assertIn("<qqbot-cmd-input ", tag)
+        self.assertIn('reference="false"', tag)
+        self.assertIn("%20", tag)
+        self.assertIn("点歌选 tok123 1", unquote(tag))
+        self.assertIn("序号1", unquote(tag))
 
-    def test_kugou_duration_in_md(self):
-        it = [{"id": "H", "title": "晴天", "author": "周杰伦", "album": "叶惠美",
-               "duration_str": "04:29", "quality": "标准音质"}]
-        md = mp.build_list_md("kugou", "晴天", it)
-        self.assertIn("⏱ 04:29", md)
-        self.assertIn("https://www.kugou.com/song/#hash=H", md)
+    def test_voice_prefix_default(self):
+        self.assertEqual("点歌语音", mp.DEFAULT_CONFIG["commands"]["voice_prefix"])
 
 
 if __name__ == "__main__":
