@@ -270,6 +270,31 @@ class ListCardTest(_Base):
         self.assertNotIn("04. ", content)
         self.assertEqual(6, content.count("qqbot-cmd-input"))   # 3 首 × 2
 
+    def test_text_list_shows_shunhao_and_yuyin(self):
+        mp._use_card = lambda event: False
+        mp._napcat_in = lambda event: True
+        self._search()
+        msg = self.sent[0]
+        self.assertIsInstance(msg, str)
+        self.assertIn("01. 晴天 - 歌手1", msg)
+        self.assertIn("    序号1 | 语音1", msg)
+        self.assertIn("    序号10 | 语音10", msg)
+        self.assertIn("发送「序号1」", msg)
+        self.assertNotIn("qqbot-cmd-input", msg)
+
+    def test_shunhao_yuyin_text_commands(self):
+        sess = self._search()
+        token = sess["token"]
+        picked = []
+        with mock.patch.object(mp, "_start_pick", side_effect=lambda e, t, i: picked.append(("pick", t, i)) or True), \
+             mock.patch.object(mp, "_start_voice", side_effect=lambda e, t, i: picked.append(("voice", t, i)) or True):
+            self.assertTrue(mp.handle(_ev("序号2")))
+            self.assertTrue(mp.handle(_ev("语音2")))
+            self.assertTrue(mp.handle(_ev("序号 3")))
+            self.assertFalse(mp.handle(_ev("序号2", user="99999")))   # 别人没有 session
+            self.assertFalse(mp.handle(_ev("语音2", group="80000")))
+        self.assertEqual([("pick", token, 2), ("voice", token, 2), ("pick", token, 3)], picked)
+
     def test_not_found(self):
         mp._api_get = lambda path, params: {"code": 200, "data": []}
         mp._do_search(_ev("点歌 x"), "netease", "x")
