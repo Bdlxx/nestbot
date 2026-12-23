@@ -2193,9 +2193,9 @@ class QQOfficialRuntime:
         if not saved[0] or saved[0] != str(code) or saved[1] < time.time():
             self._reply_binding(
                 event,
-                "验证码无效或已过期，请点击绑定重新获取验证码。",
+                "验证码无效或已过期，请重新发送消息获取新的绑定码。",
                 need_user=True,
-                message_text="验证码无效或已过期，请点击绑定重新获取验证码。")
+                message_text="验证码无效或已过期，请重新发送消息获取新的绑定码。")
             return True
         group_id = str(event.get("group_id") or "")
         text = f"绑定验证 {code}"
@@ -2238,9 +2238,9 @@ class QQOfficialRuntime:
         if not qq:
             self._reply_binding(
                 event,
-                "没找到验证码对应的 QQ 消息，请点击绑定重试。",
+                "没找到验证码对应的 QQ 消息，请重新发送消息重试。",
                 need_user=True,
-                message_text="没找到验证码对应的 QQ 消息，请点击绑定重试。")
+                message_text="没找到验证码对应的 QQ 消息，请重新发送消息重试。")
             return True
         ok, msg = self.bindings.bind_user(uoid, qq)
         if not ok:
@@ -2370,40 +2370,31 @@ class QQOfficialRuntime:
     def _reply_binding(self, event: dict, text: str, *,
                        need_group: bool = False, need_user: bool = False,
                        message_text: str = "") -> None:
-        """绑定提醒：优先 markdown + 指令按钮（点后填命令，按发送即可）。"""
-        buttons = []
-        # 卡片最前端加一个 @（官方 markdown 对真实 at 支持有限，这里用可读 @昵称）
+        """绑定提醒。
+
+        need_user：官方 markdown 用 text-chain 语法 <qqbot-at-user id="openid" /> 发**真 @**
+        （2026-12-23 实测：QQ 群里是真实 @；普通 bot 侧同一条消息的 at 段 = 真实 QQ 号）
+        + 绑定码 → 普通 bot 收到后自动绑定 openid ↔ QQ（observe_napcat_event）。
+        need_group：普通文本提醒（群号绑定不提供按钮）。
+        """
         sender = event.get("sender") or {}
         nick = str(sender.get("card") or sender.get("nickname") or "").strip()
-        prefix = f"@{nick}\n" if nick else ""
-        if need_user:
-            text = message_text or "您还未绑定，请点击绑定。"
-            uoid, goid = self._event_ids(event)
-            code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
-                           for _ in range(6))
-            self._bind_codes[(goid, uoid)] = (code, time.time() + 300)
-            if len(self._bind_codes) > 1000:
-                now = time.time()
-                self._bind_codes = {k: v for k, v in self._bind_codes.items()
-                                    if v[1] > now}
-            buttons.append({"id": "bind_verify",
-                            "render_data": {"label": "点击绑定", "style": 1},
-                            "action": {"type": 2, "data": f"/绑定验证 {code}",
-                                       "enter": True, "permission": {"type": 2}}})
-        text = prefix + text
-        # 群号绑定不提供按钮（用户 2026-11-25：不需要绑定群号按钮）
-        if not buttons:
-            self._reply_text(event, text)
+        if not need_user:
+            prefix = f"@{nick}\n" if nick else ""
+            self._reply_text(event, prefix + text)
             return
-        kb = {"content": {"rows": [{"buttons": buttons}]}}
-        # 2026-12-04：key 顺序必须与 `_cmd_bind_verify` 的 `(goid, uoid)` 一致，
-        # 原来直接用 `_event_ids()` 的 `(uoid, goid)` → 验证成功后 pop 永远 miss，
-        # 提醒卡片撤不回、只能等 60 秒定时器。
-        if need_user:
-            _uoid, _goid = self._event_ids(event)
-            key = (_goid, _uoid)
-        else:
-            key = ("", "")
+        text = message_text or "⚠️ 你还没有绑定 QQ 号。请发送「/绑定QQ <你的QQ号>」。"
+        uoid, goid = self._event_ids(event)
+        code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
+                       for _ in range(6))
+        key = (goid, uoid)
+        self._bind_codes[key] = (code, time.time() + 300)
+        if len(self._bind_codes) > 1000:
+            now = time.time()
+            self._bind_codes = {k: v for k, v in self._bind_codes.items()
+                                if v[1] > now}
+        # 真 @ + 绑定码：NapCat 看到这条消息的 at 段（真实 QQ 号）→ 按码对上 openid → 自动绑。
+        content = f'<qqbot-at-user id="{uoid}" />\n{text}\n绑定码：{code}'
         try:
             from utils.api import ws_send
 
@@ -2413,8 +2404,7 @@ class QQOfficialRuntime:
                            or (data or {}).get("data", {}).get("message_id"))
                     if not mid:
                         return
-                    if need_user:
-                        self._bind_remind_mid[key] = (str(mid), time.time() + 60)
+                    self._bind_remind_mid[key] = (str(mid), time.time() + 60)
                     timer = threading.Timer(60, lambda: self._safe_recall(mid))
                     timer.daemon = True
                     timer.start()
@@ -2422,11 +2412,12 @@ class QQOfficialRuntime:
                     _log(f"绑定提醒撤回安排失败: {e}")
 
             ws_send(event, [{"type": "markdown",
-                             "data": {"content": text, "keyboard": kb}}],
+                             "data": {"content": content}}],
                     on_ok=_on_ok)
         except Exception as e:
-            _log(f"绑定提醒卡片发送失败，回退文本: {e}")
-            self._reply_text_recall(event, text, delay=15)
+            _log(f"绑定提醒（真@）发送失败，回退文本: {e}")
+            plain = f"@{nick}\n{text}" if nick else text
+            self._reply_text_recall(event, plain, delay=15)
 
     def _binding_gate(self, event: dict) -> bool:
         """未绑定 → 提醒并暂停处理（绑定命令/我的ID 在这之前已放行）。"""
@@ -2681,6 +2672,66 @@ class QQOfficialRuntime:
             _log(f"[自动绑定] 迁移用户数据失败（不影响绑定）: {e}")
         _log(f"[自动绑定] 双源配对：{openid} → QQ {qq}（{sid or '?'}）")
         return True
+
+    # ---- 官方「真 @」提醒 → 自动绑定（2026-12-23）----
+    def observe_napcat_event(self, event: dict) -> None:
+        """普通 bot（NapCat）收到的群消息里，有官方机器人发的「真 @」提醒 → 自动绑定。
+
+        官方 markdown 的 <qqbot-at-user id="openid" /> 在 QQ 群里是真 @：
+        普通 bot 侧同一条消息的 at 段里是真实 QQ 号（实测 2026-12-23）。
+        提醒文本里带「绑定码」→ 对上 _bind_codes 的 (goid, uoid) → bind_user(openid, qq)。
+        只认官方机器人自己发的消息（sender = QQ_AUTOBIND_SELF_QQ，如 4016403846）。
+        """
+        try:
+            if str(event.get("message_type") or "") != "group":
+                return
+            official_qq = str(self._cfg.get("QQ_AUTOBIND_SELF_QQ") or "").strip()
+            if not official_qq or str(event.get("user_id") or "") != official_qq:
+                return
+            segs = event.get("message") or []
+            text = "".join(str((s.get("data") or {}).get("text") or "")
+                           for s in segs
+                           if isinstance(s, dict) and s.get("type") == "text")
+            m = re.search(r"绑定码\s*[:：]\s*([A-Z0-9]{6})", text)
+            if not m:
+                return
+            code = m.group(1)
+            now = time.time()
+            hit = None
+            for k, (c, exp) in list(self._bind_codes.items()):
+                if c == code and exp > now:
+                    hit = k
+                    break
+            if not hit:
+                return
+            goid, uoid = hit
+            gid = str((self.bindings.get_group(goid) or {}).get("group_id") or "")
+            if not gid or gid != str(event.get("group_id") or ""):
+                return
+            ats = [str((s.get("data") or {}).get("qq") or "")
+                   for s in segs
+                   if isinstance(s, dict) and s.get("type") == "at"]
+            qq = next((a for a in ats if a.isdigit()), "")
+            if not qq:
+                return
+            ok, msg = self.bindings.bind_user(uoid, qq)
+            if not ok:
+                _log(f"[自动绑定] 真@提醒 {uoid} → QQ {qq} 绑定被拒：{msg}")
+                return
+            try:
+                self._migrate_user_data(uoid, qq)
+            except Exception as e:
+                _log(f"[自动绑定] 迁移用户数据失败（不影响绑定）: {e}")
+            self._bind_codes.pop(hit, None)
+            remand = self._bind_remind_mid.pop(hit, ("", 0))
+            if remand[0]:
+                try:
+                    self._safe_recall(remand[0])
+                except Exception:
+                    pass
+            _log(f"[自动绑定] 官方真@提醒：{uoid} → QQ {qq} 已自动绑定")
+        except Exception as e:
+            _log(f"[自动绑定] 真@提醒识别异常: {type(e).__name__}: {e}")
 
     def _identify_user_async(self, event: dict, group_openid: str, user_openid: str) -> bool:
         """用「他刚说的这句话」在 QQ 群里认出发言人的 QQ 号（静默绑定）。

@@ -158,6 +158,14 @@ class DualHost:
 
     # ---- 入站 ----
     def _on_napcat(self, event: dict) -> None:
+        # 2026-12-23：官方「真 @」提醒被普通 bot 看到 → at 段是 QQ 号 → 自动绑 openid↔QQ
+        try:
+            _rt = getattr(self.official, "runtime", None)
+            _obs = getattr(_rt, "observe_napcat_event", None)
+            if _obs is not None:
+                _obs(event)
+        except Exception as e:
+            self.log(f"[双接入] 真@提醒绑定识别失败: {type(e).__name__}: {e}")
         self.dispatcher.submit("napcat", event)
 
     def _on_official(self, event: dict) -> None:

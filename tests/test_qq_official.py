@@ -502,3 +502,74 @@ class BindingApplyTest(unittest.TestCase):
         finally:
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
+
+class AtMentionBindTest(unittest.TestCase):
+    """2026-12-23：官方提醒用 markdown 真 @（<qqbot-at-user id="openid" />）。
+
+    NapCat 侧收到同一条消息 → at 段 = 真实 QQ 号 → 按绑定码对上 openid → 自动绑定。
+    """
+
+    def setUp(self):
+        import tempfile
+        import time
+        from platforms.qq_official import QQOfficialRuntime
+        self.tmp = tempfile.mkdtemp(prefix="qq-atbind-")
+        self.r = QQOfficialRuntime(self.tmp)
+        self.r._cfg["QQ_AUTOBIND_SELF_QQ"] = "4016403846"
+        self.r.bindings.bind_group("GOPEN", "901287155", "测试群")
+        self.code = "ABCD23"
+        self.r._bind_codes[("GOPEN", "UOPEN")] = (self.code, time.time() + 300)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _ev(self, text=None, at="2840771765", sender="4016403846", group="901287155"):
+        return {"post_type": "message", "message_type": "group",
+                "user_id": sender, "group_id": group,
+                "message": [{"type": "markdown", "data": {"content": "..."}},
+                            {"type": "at", "data": {"qq": at}},
+                            {"type": "text",
+                             "data": {"text": text if text is not None else "\n绑定码：ABCD23"}}]}
+
+    def test_mention_reminder_binds_openid_to_qq(self):
+        self.r.observe_napcat_event(self._ev())
+        self.assertEqual("2840771765", (self.r.bindings.get_user("UOPEN") or {}).get("qq"))
+        self.assertNotIn(("GOPEN", "UOPEN"), self.r._bind_codes)
+
+    def test_other_sender_ignored(self):
+        # 冒充：换成别人发的「含绑定码 + at」消息 → 不绑
+        self.r.observe_napcat_event(self._ev(sender="123456789"))
+        self.assertIsNone(self.r.bindings.get_user("UOPEN"))
+
+    def test_wrong_group_ignored(self):
+        self.r.observe_napcat_event(self._ev(group="111111"))
+        self.assertIsNone(self.r.bindings.get_user("UOPEN"))
+
+    def test_expired_code_ignored(self):
+        import time
+        self.r._bind_codes[("GOPEN", "UOPEN")] = (self.code, time.time() - 1)
+        self.r.observe_napcat_event(self._ev())
+        self.assertIsNone(self.r.bindings.get_user("UOPEN"))
+
+    def test_reply_binding_sends_real_at_markdown(self):
+        import utils.api as uapi
+        calls = []
+        orig = uapi.ws_send
+        uapi.ws_send = lambda event, segs, on_ok=None: calls.append(segs)
+        try:
+            ev = {"message_type": "group", "group_id": "901287155",
+                  "user_id": "UOPEN",
+                  "_qq_official": {"user_openid": "UOPEN", "group_openid": "GOPEN"},
+                  "sender": {"nickname": "小明"}}
+            self.r._reply_binding(ev, "⚠️ 你还没有绑定 QQ 号。", need_user=True)
+        finally:
+            uapi.ws_send = orig
+        seg = calls[0][0]
+        self.assertEqual("markdown", seg["type"])
+        content = seg["data"]["content"]
+        self.assertIn('<qqbot-at-user id="UOPEN" />', content)
+        self.assertIn("绑定码：", content)
+        self.assertNotIn("keyboard", seg["data"])
+        code = self.r._bind_codes[("GOPEN", "UOPEN")][0]
+        self.assertIn(code, content)
