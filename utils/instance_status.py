@@ -98,6 +98,7 @@ def _discover(home):
         dual = isinstance(tr, (list, tuple)) and "official" in [str(x) for x in tr]
         mode = "official" if platform == "qq_official" else ("dual" if dual else "napcat")
         out.append({"qq": qq, "name": name, "mode": mode, "dir": d, "cfg": cfg})
+    out.sort(key=lambda x: (0, int(x["qq"])) if str(x["qq"]).isdigit() else (1, str(x["qq"])))
     return out
 
 

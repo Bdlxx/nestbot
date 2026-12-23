@@ -167,7 +167,7 @@ def render_instance_status(model, out_path=None):
     n = max(1, len(blocks))
     bh = max(150.0, (bottom - top - 4) / n)
     for i, b in enumerate(blocks):
-        y = top + 4 + i * bh
+        y = top + 4 + i * bh + min(50.0, max(0.0, (bh - 150.0) / 2.0))
         d.text((PAD + 2, y + 6), b.get("name") or "", font=_font(True, 26), fill="#1b2432")
         d.text((PAD + 2, y + 42), b.get("sub") or "", font=_font(False, 15), fill="#8b97a6")
         # 整体状态胶囊（右上）
@@ -197,7 +197,8 @@ def render_instance_status(model, out_path=None):
         if note:
             d.text((PAD + 2, y + 124), note, font=_font(False, 15), fill="#b45309")
         if i < n - 1:
-            d.line([PAD, y + bh - 4, W - PAD, y + bh - 4], fill="#f1f4f9", width=1)
+            ly = top + 4 + (i + 1) * bh - 4
+            d.line([PAD, ly, W - PAD, ly], fill="#f1f4f9", width=1)
 
     if warn:
         d.text((W / 2, footer_y - 28), warn, font=_font(False, 15), fill="#b45309", anchor="mm")
