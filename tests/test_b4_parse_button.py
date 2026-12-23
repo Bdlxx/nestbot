@@ -273,6 +273,24 @@ class DirectWorkerNoVideoTest(unittest.TestCase):
         calls = self._run("timeout")
         self.assertIn("直发失败", calls.get("notice") or "")
 
+    def test_sent_non_video_returns_without_fallback(self):
+        """新契约：parse_direct 对图文已直接发完（ok+sent）→ worker 直接返回，不再回退。"""
+        import types
+        from unittest import mock
+        called = []
+        orig = vp._fallback_to_parse
+        vp._fallback_to_parse = lambda *a, **k: called.append(a)
+        fake = types.ModuleType("plugins.parser_bridge")
+        fake.handle_direct_parse = lambda ev, url: {"ok": True, "paths": [], "sent": True}
+        pkg = types.ModuleType("plugins")
+        pkg.__path__ = []
+        try:
+            with mock.patch.dict(sys.modules, {"plugins": pkg, "plugins.parser_bridge": fake}):
+                vp._direct_parse_worker({"group_id": 123}, "tok12345", "https://t.bilibili.com/1284866956594249782")
+        finally:
+            vp._fallback_to_parse = orig
+        self.assertEqual([], called)
+
 
 if __name__ == "__main__":
     unittest.main()
