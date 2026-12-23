@@ -158,10 +158,19 @@ class ListCardTest(_Base):
         content = msg[0]["data"]["content"]
         self.assertIn("♫ 网易云点歌 ♫", content)
         self.assertIn("共 10 首", content)
-        self.assertIn("01. [晴天](https://music.163.com/#/song?id=1) ↗", content)
+        self.assertIn("01. [晴天](https://music.163.com/song?id=1) ↗", content)
         self.assertIn("🎤 歌手1", content)
         self.assertIn("💿 专辑1", content)
         self.assertIn("10. ", content)
+
+    def test_netease_link_no_hash(self):
+        """网易云链接去掉 /#/ —— video_parser 的 ncm 正则匹配 music.163.com/#/song?id=…"""
+        self._search()
+        content = self.sent[0][0]["data"]["content"]
+        self.assertNotIn("/#/song", content)
+        self.assertIn("https://music.163.com/song?id=1", content)
+        self.assertEqual("https://music.163.com/song?id=1",
+                         mp._norm_link("https://music.163.com/#/song?id=1"))
 
     def test_keyboard_structure(self):
         sess = self._search()
