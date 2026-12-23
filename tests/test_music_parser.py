@@ -366,7 +366,14 @@ class PickTest(_Base):
         self.assertEqual("晴天", params["song"])
         self.assertEqual("RyaVocal", params["singer"])
         self.assertEqual("http://m/1.mp3", params["url"])
-        self.assertEqual("https://music.163.com/#/song?id=1", params["jump"])
+        self.assertEqual("https://music.163.com/song?id=1", params["jump"])   # jump 也去 #/，防 video_parser ncm 误匹配
+
+    def test_ark_jump_normalized(self):
+        self._fake_api()
+        mp._make_ark("netease", DETAIL)
+        call = [c for c in self.calls if c[0] == "qq-musicark"][0]
+        self.assertEqual("https://music.163.com/song?id=1", call[1]["jump"])
+        self.assertNotIn("/#/song", call[1]["jump"])
 
     def test_expired_token(self):
         sess = self._search()
