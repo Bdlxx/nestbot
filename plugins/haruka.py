@@ -1421,14 +1421,34 @@ def _markdown_push(headline, meta, body, url, label, images=None, parse_token=""
             "data": {"content": "\n\n".join(lines), "keyboard": kb}}
 
 
-def _register_parse_token(target, bvid, title=""):
+def _parse_target_url(item):
+    """B4：「看视频」入口要解析的 URL（视频动态 + 图文动态都支持）。
+
+    - 投稿类动态（archive.bvid）→ https://www.bilibili.com/video/<bvid>
+    - 图文动态（DYNAMIC_TYPE_DRAW）→ 动态链接 https://t.bilibili.com/<id>
+      （video_parser 的 B站解析器有 parse_dynamic，能出文+图）
+    - 其它（转发 / 直播 / 专栏 / 音频 …）→ ""，不提供入口。
+    """
+    item = item or {}
+    bvid = str(item.get("bvid") or "").strip()
+    if re.fullmatch(r"BV[0-9A-Za-z]{10}", bvid):
+        return f"https://www.bilibili.com/video/{bvid}"
+    if str(item.get("type") or "") in ("2", "DYNAMIC_TYPE_DRAW"):
+        url = str(item.get("url") or "").strip()
+        if re.fullmatch(r"https?://t\.bilibili\.com/\d+", url):
+            return url
+    return ""
+
+
+def _register_parse_token(target, url, title=""):
     """B4：给推送卡片登记一个「待解析」URL token（按群绑定，24h）。
 
-    只在「官方 markdown 卡片」这条路上调用；`video_parser_core` 不可用 / 登记失败
-    都不影响推送 —— 返回 ""（卡片就不带「看视频」按钮）。
+    只在「官方 markdown 卡片」/ 文本命令 这条路上调用；`url` 来自 `_parse_target_url`。
+    空 url / `video_parser_core` 不可用 / 登记失败 都不影响推送 ——
+    返回 ""（卡片就不带「看视频」按钮）。
     """
-    bvid = str(bvid or "").strip()
-    if not re.fullmatch(r"BV[0-9A-Za-z]{10}", bvid):
+    url = str(url or "").strip()
+    if not url.startswith(("http://", "https://")):
         return ""
     try:
         from video_parser_core.pending import put_url
@@ -1437,8 +1457,7 @@ def _register_parse_token(target, bvid, title=""):
         return ""
     try:
         gid = target[1] if isinstance(target, (tuple, list)) else target
-        return put_url(f"https://www.bilibili.com/video/{bvid}",
-                       group_id=str(gid), title=str(title or ""))
+        return put_url(url, group_id=str(gid), title=str(title or ""))
     except Exception as e:
         _plog("warn", f"登记解析按钮 token 失败：{e}")
         return ""
@@ -1576,6 +1595,7 @@ def push_dynamic(uid, item):
     )
     cover = str(item.get("cover") or "") if cfgv("push.cover", True) else ""
     allow_at = bool(cfgv("push.dynamic_at", False))
+    parse_url = _parse_target_url(item)          # B4：视频动态 → 视频链接；图文动态 → 动态链接
     sent = 0
     for target, sub in _store.targets_for(uid, "dynamic"):
         if not target_ok(target):
@@ -1584,10 +1604,10 @@ def push_dynamic(uid, item):
         if allow_at and sub.get("at") and target[0] == "group":
             segments.append(_at_all_segment())
         is_group = target[0] == "group"
-        # B4：带视频（archive.bvid）的动态 → 每个群登记一个 URL token。
+        # B4：有可解析 URL 的动态 → 每个群登记一个 token。
         #   有官方机器人的群：卡片多一行「看视频」指令按钮；
         #   没有官方机器人的群（走文本推送）：内容下方加一行文本命令「看视频 <token>」。
-        parse_token = _register_parse_token(target, item.get("bvid"), title) if is_group else ""
+        parse_token = _register_parse_token(target, parse_url, title) if is_group else ""
         if _use_card(target):
             seg = _markdown_push(
                 f"{name} {item.get('kind') or '发布了新动态'}",

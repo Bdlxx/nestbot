@@ -3,7 +3,7 @@
 覆盖不联网的部分：
   - pending 的 kind="url" token：24h TTL、群绑定、落盘、set_paths 回填；
   - video_parser._deliver_pending：NapCat 优先 / 官方单通道按 30MB·200MB 降级；
-  - _start_direct_parse：重复点击 → 「正在解析中」；正常 → 回「正在解析视频」并起线程；
+  - _start_direct_parse：重复点击 → 「正在解析中」；正常 → 回「正在解析」并起线程；
   - _cmd_watch 把 kind=url 且无 paths 的 token 交给直发入口。
 
 跑法：python -m unittest tests.test_b4_parse_button -v
@@ -185,7 +185,7 @@ class StartDirectParseTest(unittest.TestCase):
         vp._direct_parse_worker = lambda e, t, u: done.set()
         vp._start_direct_parse({"group_id": 1}, "tok12345", {"url": "https://x"})
         self.assertTrue(done.wait(3))
-        self.assertIn("正在解析视频，请稍候…", self.texts)
+        self.assertIn("正在解析，请稍候…", self.texts)
         for _ in range(100):
             if "tok12345" not in vp._DIRECT_BUSY:
                 break
@@ -242,6 +242,36 @@ class WatchRoutesUrlTokenTest(unittest.TestCase):
     def test_unknown_token_still_replies_expired(self):
         vp._cmd_watch({"group_id": 123, "message_type": "group"}, "看视频 zzzzzzzz")
         self.assertTrue(any("过期" in str(m) for m in self.texts))
+
+
+class DirectWorkerNoVideoTest(unittest.TestCase):
+    """图文动态（无视频）：parse_direct 返回 no_video → 静默走普通解析流程发图。"""
+
+    def _run(self, error):
+        import types
+        from unittest import mock
+        calls = {}
+        orig = vp._fallback_to_parse
+        vp._fallback_to_parse = lambda event, url, token, notice="直发失败，已转普通解析（出卡片后点「在线观看」）": calls.update(url=url, token=token, notice=notice)
+        fake = types.ModuleType("plugins.parser_bridge")
+        fake.handle_direct_parse = lambda ev, url: {"ok": False, "error": error}
+        pkg = types.ModuleType("plugins")
+        pkg.__path__ = []
+        try:
+            with mock.patch.dict(sys.modules, {"plugins": pkg, "plugins.parser_bridge": fake}):
+                vp._direct_parse_worker({"group_id": 123}, "tok12345", "https://t.bilibili.com/1284866956594249782")
+        finally:
+            vp._fallback_to_parse = orig
+        return calls
+
+    def test_no_video_goes_silent_to_normal_parse(self):
+        calls = self._run("no_video")
+        self.assertEqual("https://t.bilibili.com/1284866956594249782", calls.get("url"))
+        self.assertEqual("", calls.get("notice"))          # 不出「直发失败」提示
+
+    def test_other_error_keeps_notice(self):
+        calls = self._run("timeout")
+        self.assertIn("直发失败", calls.get("notice") or "")
 
 
 if __name__ == "__main__":

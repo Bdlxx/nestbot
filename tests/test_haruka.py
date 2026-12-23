@@ -929,7 +929,7 @@ class ParseButtonTest(unittest.TestCase):
         txt = segs[0]["data"]["text"]
         self.assertIn("看视频 tok12345", txt)
         self.assertTrue(txt.rstrip().endswith("看视频 tok12345"))
-        self.assertEqual([(("group", "123"), "BV1xx411c7mD")], calls)
+        self.assertEqual([(("group", "123"), "https://www.bilibili.com/video/BV1xx411c7mD")], calls)
 
     def test_non_card_without_bvid_no_command(self):
         hb._use_card = lambda target: False
@@ -950,9 +950,50 @@ class ParseButtonTest(unittest.TestCase):
             if event.get("message_type") == "private":
                 self.assertNotIn("看视频", segs[0]["data"]["text"])
 
-    def test_invalid_bvid_returns_empty(self):
-        self.assertEqual("", hb._register_parse_token(("group", "123"), "not-a-bvid", "t"))
+    def test_invalid_url_returns_empty(self):
+        self.assertEqual("", hb._register_parse_token(("group", "123"), "not-a-url", "t"))
         self.assertEqual("", hb._register_parse_token(("group", "123"), None, "t"))
+        self.assertEqual("", hb._register_parse_token(("group", "123"), "", "t"))
+
+    def test_parse_target_url_video_and_draw(self):
+        # 视频动态 → 视频链接
+        self.assertEqual("https://www.bilibili.com/video/BV1xx411c7mD",
+                         hb._parse_target_url(self._item()))
+        # 图文动态（新接口字符串类型 / 旧接口数值 2）→ 动态链接
+        draw = self._item(bvid="", type="DYNAMIC_TYPE_DRAW",
+                          url="https://t.bilibili.com/1284866956594249782")
+        self.assertEqual("https://t.bilibili.com/1284866956594249782", hb._parse_target_url(draw))
+        draw2 = self._item(bvid="", type=2, url="https://t.bilibili.com/1284866956594249782")
+        self.assertEqual("https://t.bilibili.com/1284866956594249782", hb._parse_target_url(draw2))
+        # 转发/其它类型 → 不提供入口
+        self.assertEqual("", hb._parse_target_url(self._item(bvid="", type="DYNAMIC_TYPE_FORWARD")))
+        self.assertEqual("", hb._parse_target_url(self._item(bvid="", type="DYNAMIC_TYPE_AV")))
+        # 图文但 url 不是 t.bilibili → 空
+        self.assertEqual("", hb._parse_target_url(self._item(bvid="", type="DYNAMIC_TYPE_DRAW",
+                                                              url="https://example.com/x")))
+        self.assertEqual("", hb._parse_target_url(None))
+
+    def test_push_dynamic_draw_adds_button_with_dynamic_url(self):
+        calls = []
+        hb._register_parse_token = lambda target, url, title="": calls.append(url) or "tok12345"
+        item = self._item(bvid="", type="DYNAMIC_TYPE_DRAW",
+                          url="https://t.bilibili.com/1284866956594249782")
+        self.assertEqual(1, hb.push_dynamic("546195", item))
+        self.assertEqual(["https://t.bilibili.com/1284866956594249782"], calls)
+        rows = self.sent[0][1][0]["data"]["keyboard"]["content"]["rows"]
+        self.assertEqual(2, len(rows[0]["buttons"]))
+        self.assertEqual("看视频 tok12345", rows[0]["buttons"][1]["action"]["data"])
+
+    def test_push_dynamic_draw_noncard_gets_text_command(self):
+        hb._use_card = lambda target: False
+        calls = []
+        hb._register_parse_token = lambda target, url, title="": calls.append(url) or "tok12345"
+        item = self._item(bvid="", type="DYNAMIC_TYPE_DRAW",
+                          url="https://t.bilibili.com/1284866956594249782")
+        hb.push_dynamic("546195", item)
+        segs = self.sent[0][1]
+        self.assertIn("看视频 tok12345", segs[0]["data"]["text"])
+        self.assertEqual(["https://t.bilibili.com/1284866956594249782"], calls)
 
     def test_register_parse_token_calls_pending_put_url(self):
         import types
@@ -969,7 +1010,7 @@ class ParseButtonTest(unittest.TestCase):
         mod.put_url = put_url
         with mock.patch.dict(sys.modules, {"video_parser_core": pkg,
                                            "video_parser_core.pending": mod}):
-            tok = hb._register_parse_token(("group", "123"), "BV1xx411c7mD", "视频标题")
+            tok = hb._register_parse_token(("group", "123"), "https://www.bilibili.com/video/BV1xx411c7mD", "视频标题")
         self.assertEqual("tok12345", tok)
         self.assertEqual(("https://www.bilibili.com/video/BV1xx411c7mD", "123", "视频标题"),
                          calls["args"])
@@ -987,7 +1028,7 @@ class ParseButtonTest(unittest.TestCase):
         old = builtins.__import__
         builtins.__import__ = fake_import
         try:
-            self.assertEqual("", hb._register_parse_token(("group", "123"), "BV1xx411c7mD", "t"))
+            self.assertEqual("", hb._register_parse_token(("group", "123"), "https://www.bilibili.com/video/BV1xx411c7mD", "t"))
         finally:
             builtins.__import__ = old
 
