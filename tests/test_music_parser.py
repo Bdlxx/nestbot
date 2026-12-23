@@ -78,6 +78,7 @@ class _Base(unittest.TestCase):
         mp._pt_enabled = self._orig_pt
         mp._use_card = self._orig_use_card
         mp._napcat_in = self._orig_napcat_in
+        mp._setup_commands()
         mp._SESSIONS.clear()
         mp._LAST.clear()
         mp._LAST_API_AT.clear()
@@ -152,6 +153,37 @@ class CommandTest(_Base):
             self.assertTrue(mp.handle(_ev("点歌选 abcdef 2")))
             self.assertTrue(mp.handle(_ev("刷新列表 abcdef")))
         self.assertEqual([("abcdef", 2), ("abcdef", 2), ("r", "abcdef")], picked)
+
+
+class MultiPrefixTest(_Base):
+    def test_default_aliases(self):
+        caps = []
+        with mock.patch.object(mp, "_start_search",
+                               side_effect=lambda e, p, k: caps.append((p, k)) or True):
+            for t in ("QQ音乐点歌 晴天", "QQ点歌 晴天", "qq点歌 晴天", "qq音乐点歌 晴天"):
+                self.assertTrue(mp.handle(_ev(t)), t)
+            for t in ("网易云点歌 晴天", "网易云音乐点歌 晴天"):
+                self.assertTrue(mp.handle(_ev(t)), t)
+            for t in ("酷狗音乐点歌 晴天", "酷狗点歌 晴天"):
+                self.assertTrue(mp.handle(_ev(t)), t)
+        self.assertEqual([("qq", "晴天")] * 4 + [("netease", "晴天")] * 2 + [("kugou", "晴天")] * 2, caps)
+
+    def test_custom_multi_prefix_after_reload(self):
+        mp._CONFIG["commands"]["search_qq"] = "QQ点歌|qq点歌"
+        mp._setup_commands()
+        caps = []
+        with mock.patch.object(mp, "_start_search",
+                               side_effect=lambda e, p, k: caps.append((p, k)) or True):
+            self.assertTrue(mp.handle(_ev("QQ点歌 晴天")))
+            self.assertTrue(mp.handle(_ev("qq点歌 晴天")))
+            self.assertFalse(mp.handle(_ev("QQ音乐点歌 晴天")))   # 改词后旧词不再认
+        self.assertEqual([("qq", "晴天")] * 2, caps)
+
+    def test_cmdwords_split(self):
+        kw = mp._cmdwords("search_qq")
+        for w in ("QQ音乐点歌", "QQ点歌", "qq点歌", "qq音乐点歌"):
+            self.assertIn(w, kw)
+        self.assertEqual(["a", "b"], mp._cmdwords("nope", "a|b"))
 
 
 class VoiceCommandTest(_Base):
