@@ -915,6 +915,38 @@ class ParseButtonTest(unittest.TestCase):
         self.assertEqual([""], called)                               # 也走了登记（空 bvid → ""）
         self.assertEqual("", hb._register_parse_token(("group", "123"), "", "t"))
 
+    def test_non_card_group_gets_text_command(self):
+        """无官方机器人的群（文本推送）：内容下方加一行文本命令「看视频 <token>」。"""
+        hb._use_card = lambda target: False
+        calls = []
+        hb._register_parse_token = lambda target, bvid, title="": calls.append((target, bvid)) or "tok12345"
+        self.assertEqual(1, hb.push_dynamic("546195", self._item()))
+        segs = self.sent[0][1]
+        self.assertEqual(["text", "image"], [x["type"] for x in segs])
+        txt = segs[0]["data"]["text"]
+        self.assertIn("看视频 tok12345", txt)
+        self.assertTrue(txt.rstrip().endswith("看视频 tok12345"))
+        self.assertEqual([(("group", "123"), "BV1xx411c7mD")], calls)
+
+    def test_non_card_without_bvid_no_command(self):
+        hb._use_card = lambda target: False
+        hb._register_parse_token = lambda target, bvid, title="": ""
+        hb.push_dynamic("546195", self._item(bvid=""))
+        segs = self.sent[0][1]
+        self.assertEqual(2, len(segs))                          # text + image 原样
+        self.assertNotIn("看视频", segs[0]["data"]["text"])
+
+    def test_private_target_is_not_given_text_command(self):
+        hb._use_card = lambda target: False
+        called = []
+        hb._register_parse_token = lambda target, bvid, title="": called.append(target) or "tok12345"
+        self.store.add_sub(("private", "555"), "546195", "老番茄")
+        hb.push_dynamic("546195", self._item())
+        self.assertEqual([("group", "123")], called)            # 只给群登记
+        for event, segs in self.sent:
+            if event.get("message_type") == "private":
+                self.assertNotIn("看视频", segs[0]["data"]["text"])
+
     def test_invalid_bvid_returns_empty(self):
         self.assertEqual("", hb._register_parse_token(("group", "123"), "not-a-bvid", "t"))
         self.assertEqual("", hb._register_parse_token(("group", "123"), None, "t"))

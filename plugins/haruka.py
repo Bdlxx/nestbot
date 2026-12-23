@@ -1582,9 +1582,12 @@ def push_dynamic(uid, item):
         segments = []
         if allow_at and sub.get("at") and target[0] == "group":
             segments.append(_at_all_segment())
+        is_group = target[0] == "group"
+        # B4：带视频（archive.bvid）的动态 → 每个群登记一个 URL token。
+        #   有官方机器人的群：卡片多一行「解析视频」指令按钮；
+        #   没有官方机器人的群（走文本推送）：内容下方加一行文本命令「看视频 <token>」。
+        parse_token = _register_parse_token(target, item.get("bvid"), title) if is_group else ""
         if _use_card(target):
-            # B4：带视频（archive.bvid）的动态 → 多一个「解析视频」指令按钮（每群一个 token）
-            parse_token = _register_parse_token(target, item.get("bvid"), title)
             seg = _markdown_push(
                 f"{name} {item.get('kind') or '发布了新动态'}",
                 _now_str(), body, item.get("url") or "https://t.bilibili.com/", "查看动态",
@@ -1592,7 +1595,10 @@ def push_dynamic(uid, item):
                 parse_token=parse_token)
             _send_push(target, [seg])
         else:
-            segments.append(_text_segment(text))
+            push_text = text
+            if parse_token:
+                push_text = f"{text}\n\n▶ 看视频请发：看视频 {parse_token}"
+            segments.append(_text_segment(push_text))
             if cover:
                 segments.append(_image_segment(cover))
             _send_push(target, segments)
