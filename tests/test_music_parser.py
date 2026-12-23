@@ -343,7 +343,7 @@ class PickTest(_Base):
             mp._do_search(_ev("点歌 晴天"), "netease", "晴天")
         self.assertFalse(mp._SESSIONS)                  # 不发列表
         self.assertTrue(any(isinstance(x, dict) and x.get("app") == "com.tencent.music.lua" for x in got))
-        self.assertIn("voice", got)
+        self.assertNotIn("voice", got)                 # 就这首只发卡片
         # 检查详情调用带了 br
         det_calls = [p for p in self.calls if p[0].endswith("music-search") and p[1].get("id")]
         self.assertEqual(1, len(det_calls))
@@ -358,7 +358,7 @@ class PickTest(_Base):
              mock.patch.object(mp, "_send_voice", side_effect=lambda e, d: got.append("voice") or True):
             mp._do_pick(_ev("点歌选 %s 1" % token), token, 1)
         self.assertNotIn(token, mp._SESSIONS)
-        self.assertIn("voice", got)
+        self.assertNotIn("voice", got)                 # 就这首只发卡片
         arkcalls = [p for p in self.calls if p[0] == "qq-musicark"]
         self.assertEqual(1, len(arkcalls))
         params = arkcalls[0][1]
@@ -432,7 +432,7 @@ class PickTest(_Base):
         with mock.patch.object(mp, "_send_napcat_json", side_effect=lambda e, a: got.append(a) or True), \
              mock.patch.object(mp, "_send_voice", side_effect=lambda e, d: got.append("voice") or True):
             mp._do_pick(_ev("x"), token, 1)
-        self.assertIn("voice", got)
+        self.assertTrue(got)
 
     def test_missing_api_key(self):
         mp._CONFIG["settings"]["api_key"] = ""
@@ -491,7 +491,7 @@ class SchemaTest(unittest.TestCase):
         self.assertEqual(10, s["max_results"])
         self.assertEqual("standard", s["quality"])
         self.assertIs(True, s["send_card"])
-        self.assertIs(True, s["send_voice"])
+        self.assertNotIn("send_voice", s)          # 点歌选不再自动发语音，语音由「语音」按钮单独发
         self.assertEqual(30, s["voice_seconds"])
         self.assertEqual("点歌", mp.DEFAULT_CONFIG["commands"]["search"])
         self.assertEqual("开启点歌", mp.DEFAULT_CONFIG["commands"]["enable"])
