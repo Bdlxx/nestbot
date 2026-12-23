@@ -214,11 +214,12 @@ class ListCardTest(_Base):
         pairs = re.findall(r'<qqbot-cmd-input text="([^"]+)" show="([^"]+)" reference="false" />', content)
         self.assertEqual(20, len(pairs))
         self.assertEqual("点歌选 %s 1" % token, unquote(pairs[0][0]))
-        self.assertEqual("序号1", unquote(pairs[0][1]))
+        self.assertEqual("就这首", unquote(pairs[0][1]))
         self.assertEqual("点歌语音 %s 1" % token, unquote(pairs[1][0]))
-        self.assertEqual("语音1", unquote(pairs[1][1]))
+        self.assertEqual("语音", unquote(pairs[1][1]))
         self.assertEqual("点歌选 %s 10" % token, unquote(pairs[18][0]))
-        self.assertEqual("语音10", unquote(pairs[19][1]))
+        self.assertEqual("语音", unquote(pairs[19][1]))
+        self.assertEqual(["就这首", "语音"] * 10, [unquote(p[1]) for p in pairs])
         self.assertIn("%20", pairs[0][0])           # 空格 urlencode
 
     def test_list_text_fallback_when_no_official(self):
