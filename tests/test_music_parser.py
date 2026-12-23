@@ -56,12 +56,14 @@ class _Base(unittest.TestCase):
         self._orig_api = mp._api_get
         self._orig_pt = mp._pt_enabled
         self._orig_use_card = mp._use_card
+        self._orig_napcat_in = mp._napcat_in
         self.sent = []
         mp._CONFIG = mp._deep_merge(copy.deepcopy(mp.DEFAULT_CONFIG),
                                     {"settings": {"api_key": "sk-test", "min_interval_sec": 0}})
         mp.send_message = lambda event, message: self.sent.append(message)
         mp._pt_enabled = lambda gid, key: True
         mp._use_card = lambda event: True
+        mp._napcat_in = lambda event: True
         mp._SESSIONS.clear()
         mp._LAST.clear()
         mp._LAST_API_AT.clear()
@@ -75,6 +77,7 @@ class _Base(unittest.TestCase):
         mp._api_get = self._orig_api
         mp._pt_enabled = self._orig_pt
         mp._use_card = self._orig_use_card
+        mp._napcat_in = self._orig_napcat_in
         mp._SESSIONS.clear()
         mp._LAST.clear()
         mp._LAST_API_AT.clear()
@@ -221,6 +224,31 @@ class ListCardTest(_Base):
         self.assertEqual("语音", unquote(pairs[19][1]))
         self.assertEqual(["就这首", "语音"] * 10, [unquote(p[1]) for p in pairs])
         self.assertIn("%20", pairs[0][0])           # 空格 urlencode
+
+    def test_official_only_single_voice_link(self):
+        """普通机器人不在群 → 每首只留一个「就这首」，点了直接发语音（命令=点歌语音）。"""
+        from urllib.parse import unquote
+        import re
+        mp._napcat_in = lambda event: False
+        sess = self._search()
+        token = sess["token"]
+        content = self.sent[0][0]["data"]["content"]
+        pairs = re.findall(r'<qqbot-cmd-input text="([^"]+)" show="([^"]+)" reference="false" />', content)
+        self.assertEqual(10, len(pairs))
+        self.assertEqual("点歌语音 %s 1" % token, unquote(pairs[0][0]))
+        self.assertEqual("就这首", unquote(pairs[0][1]))
+        self.assertEqual("点歌语音 %s 10" % token, unquote(pairs[9][0]))
+        self.assertNotIn("点歌选", content)
+
+    def test_deliver_skips_card_when_napcat_absent(self):
+        mp._napcat_in = lambda event: False
+        sess = self._search()
+        token = sess["token"]
+        got = []
+        with mock.patch.object(mp, "_send_napcat_json", side_effect=lambda e, a: got.append("card") or True), \
+             mock.patch.object(mp, "_send_voice", side_effect=lambda e, d: got.append("voice") or True):
+            mp._do_pick(_ev("点歌选 %s 1" % token), token, 1)
+        self.assertEqual(["voice"], got)
 
     def test_list_text_fallback_when_no_official(self):
         mp._use_card = lambda event: False
