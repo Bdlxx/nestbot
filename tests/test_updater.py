@@ -105,5 +105,69 @@ class UpdaterTest(unittest.TestCase):
         self.assertEqual(["111"], names)
 
 
+    # ---------- 单进程多账号（accounts/<QQ>）布局 ----------
+    def _multi(self, qq, name):
+        d = os.path.join(self.root, "accounts", qq)
+        os.makedirs(os.path.join(d, "data"), exist_ok=True)
+        with open(os.path.join(d, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"BOT_NAME": name}, f, ensure_ascii=False)
+        return d
+
+    def test_runtime_lists_include_app_and_main_multi(self):
+        self.assertIn("app", self.u.RUNTIME_DIRS)
+        self.assertIn("main_multi.py", self.u.RUNTIME_FILES)
+
+    def test_multi_accounts_find_instances(self):
+        self._multi("111", "依星")
+        self._multi("222", "羽笙")
+        self.assertTrue(self.u.is_multi_accounts(self.root))
+        self.assertFalse(self.u.is_multi_accounts(self.tmp.name))
+        names = sorted(os.path.basename(d) for d, _ in self.u.find_instances(self.root))
+        self.assertEqual(["111", "222"], names)
+
+    def test_multi_deploy_plugins_shared(self):
+        self._multi("111", "依星")
+        shared = os.path.join(self.root, "plugins")
+        os.makedirs(shared)
+        for f in ("wordlib.py", "other.py"):
+            with open(os.path.join(shared, f), "w", encoding="utf-8") as fh:
+                fh.write("old")
+        src = os.path.join(self.tmp.name, "pluginsrc")
+        os.makedirs(src)
+        with open(os.path.join(src, "wordlib.py"), "w", encoding="utf-8") as fh:
+            fh.write("default = \"依星跟我学\"\n")
+        with open(os.path.join(src, "other.py"), "w", encoding="utf-8") as fh:
+            fh.write("new")
+        with open(os.path.join(src, "not_installed.py"), "w", encoding="utf-8") as fh:
+            fh.write("x")
+        changed = self.u.deploy_plugins(src, self.root)
+        self.assertIn("plugins/other.py", changed)
+        with open(os.path.join(shared, "wordlib.py"), encoding="utf-8") as fh:
+            self.assertEqual("default = \"依星跟我学\"\n", fh.read())   # 不做模板替换
+        with open(os.path.join(shared, "other.py"), encoding="utf-8") as fh:
+            self.assertEqual("new", fh.read())
+        self.assertFalse(os.path.exists(os.path.join(shared, "not_installed.py")))
+
+    def test_multi_restart_services_uses_mybot_all(self):
+        self._multi("111", "依星")
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+
+            class R:
+                returncode = 0
+                stderr = ""
+                stdout = ""
+            return R()
+
+        from unittest import mock
+        with mock.patch.object(self.u.shutil, "which", return_value="/bin/systemctl"), \
+             mock.patch.object(self.u.subprocess, "run", side_effect=fake_run):
+            ok = self.u.restart_services(self.root)
+        self.assertIn("mybot-all", ok)
+        self.assertFalse(any("mybot-bot-" in str(c) for c in calls))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -34,9 +34,9 @@ MAIN_URL = "https://codeload.github.com/Bdlxx/nestbot/tar.gz/refs/heads/master"
 PLUGIN_URL = "https://codeload.github.com/Bdlxx/nestbot-Plugins/tar.gz/refs/heads/main"
 
 # 主仓里属于「运行代码」的目录 / 文件（tests docs dev 等开发信息不在内）
-RUNTIME_DIRS = ("assets", "core", "db", "delivery", "nestbot", "nonebot_plugins", "ops",
+RUNTIME_DIRS = ("app", "assets", "core", "db", "delivery", "nestbot", "nonebot_plugins", "ops",
                 "platforms", "searxng", "templates", "transports", "utils", "web", "脚本")
-RUNTIME_FILES = ("main.py", "qqbot_main.py", "main_legacy.py", "qqbot_main_legacy.py",
+RUNTIME_FILES = ("main.py", "main_multi.py", "qqbot_main.py", "main_legacy.py", "qqbot_main_legacy.py",
                  "requirements.txt")
 # 插件仓模板里词库默认触发词用「依星」占位；实例按 config.json 的 BOT_NAME 替换
 BOT_NAME_TOKEN = "依星"
@@ -125,10 +125,13 @@ def sync_runtime(src, root, dry=False):
 
 
 def find_instances(root):
-    """root 下带 config.json 的目录 = 实例；RETIRED 的跳过。"""
+    """带 config.json 的目录 = 实例；RETIRED 跳过。支持旧布局 root/<QQ>/ 与新布局 root/accounts/<QQ>/。"""
     out = []
-    for name in sorted(os.listdir(root)):
-        d = os.path.join(root, name)
+    dirs = [os.path.join(root, name) for name in sorted(os.listdir(root))]
+    ad = os.path.join(root, "accounts")
+    if os.path.isdir(ad):
+        dirs += [os.path.join(ad, n) for n in sorted(os.listdir(ad))]
+    for d in dirs:
         if not (os.path.isdir(d) and os.path.isfile(os.path.join(d, "config.json"))):
             continue
         try:
@@ -143,11 +146,48 @@ def find_instances(root):
     return out
 
 
+def is_multi_accounts(root):
+    """新布局：root/accounts/<QQ>/config.json 存在 → 单进程多账号。"""
+    ad = os.path.join(root, "accounts")
+    try:
+        for nm in os.listdir(ad):
+            if os.path.isfile(os.path.join(ad, nm, "config.json")):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def _deploy_plugins_shared(src_plugin, root, dry=False):
+    """多账号模式：插件只有一份共享 root/plugins/（只更新本来就有的文件；不做 BOT_NAME 模板替换）。"""
+    shared = os.path.join(root, "plugins")
+    changed = []
+    for cur, dirs, files in os.walk(src_plugin):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "data")]
+        for f in files:
+            if f.endswith((".pyc", ".md")) or f == ".gitignore":
+                continue
+            sp = os.path.join(cur, f)
+            rel = os.path.relpath(sp, src_plugin)
+            dp = os.path.join(shared, rel)
+            if not os.path.isfile(dp):
+                continue
+            if _same(sp, dp):
+                continue
+            changed.append("plugins/" + rel.replace("\\", "/"))
+            if not dry:
+                _copy(sp, dp)
+    return sorted(changed)
+
+
 def deploy_plugins(src_plugin, root, dry=False):
     """插件仓 → 各实例 plugins/（只更新实例本来就有的文件）。
 
     wordlib.py：模板里的「依星」→ 该实例 config.json 的 BOT_NAME（按实例校正 default）。
+    多账号模式：写到共享 root/plugins/（同一份代码，账号用 PLUGINS 白名单 + 自己的 config）。
     """
+    if is_multi_accounts(root):
+        return _deploy_plugins_shared(src_plugin, root, dry)
     changed = []
     for inst, bot_name in find_instances(root):
         pdir = os.path.join(inst, "plugins")
@@ -188,6 +228,9 @@ def deploy_plugins(src_plugin, root, dry=False):
 
 def deploy_core(root, dry=False):
     """调现有 deploy_code.py 把核心目录按实例类型同步（官方/NapCat 入口分清楚）。"""
+    if is_multi_accounts(root):
+        _log("多账号模式：共享代码根，跳过 deploy_code（不再向实例拷 core/utils）")
+        return True
     script = os.path.join(root, "脚本", "deploy_code.py")
     if not os.path.isfile(script):
         _log("⚠ 找不到 脚本/deploy_code.py，跳过核心同步")
@@ -203,7 +246,10 @@ def restart_services(root, dry=False):
         _log("（未重启：dry-run 或无 systemctl）")
         return []
     units = ["mybot-api", "online-watch"]
-    units += [f"mybot-bot-{os.path.basename(d)}" for d, _ in find_instances(root)]
+    if is_multi_accounts(root):
+        units.append("mybot-all")
+    else:
+        units += [f"mybot-bot-{os.path.basename(d)}" for d, _ in find_instances(root)]
     ok = []
     for u in units:
         r = subprocess.run(["systemctl", "restart", u], capture_output=True, text=True)

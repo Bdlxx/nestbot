@@ -1,0 +1,20 @@
+# BotNest 单进程多账号（mybot-all）：一个进程同时跑 accounts/<QQ>/ 下的所有账号
+# 由 脚本/migrate_multi_accounts.py 迁移后启用；旧 mybot-bot-<QQ> 单元保留作回滚
+[Unit]
+Description=BotNest 单进程多账号（mybot-all）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/botnest
+ExecStart=/usr/bin/python3 /root/botnest/main_multi.py
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+Environment=ASTERCORE_HOME=/root/botnest
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
