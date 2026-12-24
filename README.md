@@ -29,6 +29,14 @@ bash <(curl -s https://raw.githubusercontent.com/Bdlxx/nestbot/master/install.sh
 
 ---
 
+## 🪟 Windows 一键启动
+
+Windows 用户不需要敲命令：装好 **Python 3.12** 和 **NapCat** 后，**双击根目录的 `start.bat`**。
+首次运行会向导式询问机器人 QQ / 主人 QQ / NapCat 地址，自动生成面板密钥与密码，然后同时启动机器人和网页面板并打开浏览器。
+详见 **[docs/WINDOWS.md](docs/WINDOWS.md)**。
+
+---
+
 ## 🚀 快速开始
 
 从零部署一个机器人实例的完整流程（环境准备 → 部署 → 扫码登录 → 启动 → 开启插件 → Web 面板），
@@ -49,6 +57,7 @@ bash <(curl -s https://raw.githubusercontent.com/Bdlxx/nestbot/master/install.sh
 ## 📋 目录
 
 - [🚀 快速开始](#-快速开始)
+- [🪟 Windows 一键启动](docs/WINDOWS.md)
 - [📖 使用教程 (USAGE.md)](USAGE.md)
 - [🔌 支持的协议](#-支持的协议)
 - [🤖 内置 NoneBot 运行时](#-内置-nonebot-运行时阶段-2)

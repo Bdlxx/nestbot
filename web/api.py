@@ -25,14 +25,16 @@ import passwords as _pw          # 面板口令哈希（PBKDF2；旧明文/MD5 �
 import utils.panel_token as _panel_token   # QQ 私聊「面板登录」签发的一次性免密令牌
 
 # ====== 鉴权配置 ======
-CONFIG_PATH = '/etc/mybot-panel/config.json'
+CONFIG_PATH = (os.environ.get('NESTBOT_PANEL_CONFIG') or
+               (os.path.join(_PROJECT_ROOT, 'data', 'panel_auth.json')
+                if os.name == 'nt' else '/etc/mybot-panel/config.json'))
 
 # 免密链接登录的会话时长（用户 2026-11-08 定：4~5 小时，取 5）
 TOKEN_LOGIN_TTL = 5 * 3600
 
 def load_auth_config():
     try:
-        with open(CONFIG_PATH, 'r') as f:
+        with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
             return json.load(f)
     except Exception as e:
         print('加载配置文件失败:', e)
@@ -211,7 +213,7 @@ def login_required(f):
 # 现布局：<项目根>/<QQ>（实例项目） + <项目根>/脚本/registry/<QQ>.sh（注册）
 # 旧布局（兼容）：<项目根>/instances/<QQ>、/tmp/napbot_instances/<QQ>.sh、/root/mybot_<QQ>
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-INSTANCES_ROOT = _BASE_DIR
+INSTANCES_ROOT = os.environ.get('NESTBOT_INSTANCES_ROOT') or _BASE_DIR
 INSTANCES_DIR = os.path.join(_BASE_DIR, '脚本', 'registry')
 LEGACY_INSTANCES_DIR = "/tmp/napbot_instances"
 INST_PROJECT_PREFIX = "/root/mybot_"
@@ -512,7 +514,7 @@ def _unit_exists(unit):
 
 
 def _acct_ctl_path():
-    return os.path.join(_BASE_DIR, "data", "account_ctl.sock")
+    return os.path.join(INSTANCES_ROOT, "data", "account_ctl.sock")
 
 
 def _acct_ctl(req, timeout=8):
