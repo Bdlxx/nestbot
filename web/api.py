@@ -1562,9 +1562,9 @@ def bot_napcat_log(n):
         except (TypeError, ValueError):
             n_lines = 30
         n_lines = min(max(n_lines, 20), 1000)
+        # 2026-12-25：capture_output=True 与 stderr= 互斥（ValueError）→ NapCat 日志页一打开就「获取失败」。
         r = subprocess.run(["docker", "logs", str(container), "--tail", str(int(n_lines))],
-                           capture_output=True, text=True, timeout=8,
-                           stderr=subprocess.STDOUT)
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=8)
         return jsonify({'log': r.stdout or '容器日志为空'})
     except Exception as e:
         return jsonify({'log': '获取失败: ' + str(e)})

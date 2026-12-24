@@ -32,5 +32,33 @@ class LogsTabsTest(unittest.TestCase):
         self.assertNotIn('class="btn btn-default mini on" data-nav="logs"', nap)
 
 
+class NapCatLogApiTest(unittest.TestCase):
+    def test_napcat_log_merges_stderr_without_capture_output_conflict(self):
+        import subprocess
+        from types import SimpleNamespace
+        from unittest import mock
+        import web.api as api
+
+        num = "tnlog"
+        self.addCleanup(lambda: api.BOTS.pop(num, None))
+        api.BOTS[num] = {"name": "甲", "qq": "111", "dir": "", "platform": "onebot_v11"}
+        c = api.app.test_client()
+        with c.session_transaction() as sess:
+            sess["authenticated"] = True
+
+        def fake(*a, **kw):
+            if kw.get("capture_output") and ("stdout" in kw or "stderr" in kw):
+                raise TypeError("stdout and stderr arguments may not be used with capture_output.")
+            return SimpleNamespace(stdout="napcat log line\n")
+
+        with mock.patch.object(api.subprocess, "run", side_effect=fake) as m:
+            r = c.get(f"/api/bot/{num}/napcat-log?lines=100")
+        self.assertEqual(200, r.status_code)
+        self.assertIn("napcat log line", r.get_json()["log"])
+        kw = m.call_args.kwargs
+        self.assertFalse(kw.get("capture_output"))
+        self.assertEqual(subprocess.STDOUT, kw.get("stderr"))
+
+
 if __name__ == "__main__":
     unittest.main()
