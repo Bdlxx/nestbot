@@ -26,6 +26,7 @@ def main(argv=None):
     ap.add_argument("--accounts", nargs="*", default=None,
                     help="只启动这些 QQ（默认全部）")
     args = ap.parse_args(argv)
+    args.root = os.path.abspath(args.root)
 
     from utils.account import install_thread_context
     install_thread_context()
@@ -50,7 +51,7 @@ def main(argv=None):
 
     srv = None
     if not args.no_ctl:
-        srv = AccountControlServer(manager, os.path.join(args.root, "data", "account_ctl.sock"))
+        srv = AccountControlServer(manager, os.path.join(manager.root, "data", "account_ctl.sock"))
         try:
             srv.start()
         except Exception as e:

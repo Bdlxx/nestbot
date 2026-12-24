@@ -91,7 +91,7 @@ class AccountManager:
         return [rt.describe() for rt in self.runtimes.values()]
 
     def status(self):
-        return {"ok": True, "accounts": self.list()}
+        return {"ok": True, "accounts": self.list(), "pid": os.getpid()}
 
     # ---------- 生命周期 ----------
     def start(self, qq):
@@ -325,7 +325,7 @@ class AccountControlServer:
         cmd = str((req or {}).get("cmd") or "")
         qq = str((req or {}).get("qq") or "")
         if cmd == "list":
-            return {"ok": True, "accounts": self.manager.list()}
+            return {"ok": True, "accounts": self.manager.list(), "pid": os.getpid()}
         if cmd == "status":
             return self.manager.status() if not qq else {"ok": True, "account": (self.manager.get(qq).describe() if self.manager.get(qq) else None)}
         if cmd == "start":

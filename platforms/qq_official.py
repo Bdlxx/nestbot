@@ -886,7 +886,12 @@ class OneBotWsShim:
                 gids = set(self._group_aliases)
                 try:
                     import utils.plugin_toggle as _pt
-                    tg = _pt.get_toggles_matrix(os.path.join(os.getcwd(), "data"), [])
+                    try:
+                        from utils.paths import data_dir as _pd_data_dir
+                        _dd = _pd_data_dir()
+                    except Exception:
+                        _dd = os.path.join(os.getcwd(), "data")
+                    tg = _pt.get_toggles_matrix(_dd, [])
                     gids.update(str(g) for g in (tg.get("groups") or []))
                 except Exception:
                     pass
@@ -1628,7 +1633,18 @@ class QQOfficialRuntime:
 
     # ---- 启动 ----
     def start(self) -> None:
-        os.chdir(self.dir)
+        # 单进程多账号：不能把整个进程的 cwd 永久切到某个实例目录（会影响其它账号/相对路径）
+        _prev_cwd = os.getcwd()
+        try:
+            os.chdir(self.dir)
+            self._start_impl()
+        finally:
+            try:
+                os.chdir(_prev_cwd)
+            except Exception:
+                pass
+
+    def _start_impl(self) -> None:
         self.load_config()
         missing = self.official.missing()
         if missing:
