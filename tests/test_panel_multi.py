@@ -64,5 +64,15 @@ class PanelMultiTest(unittest.TestCase):
         self.assertIn({"cmd": "reload", "qq": "111"}, calls)
 
 
+    def test_plugins_dir_shared_for_accounts_layout(self):
+        """accounts/<QQ>/ 没有 plugins/ → 共享 <root>/plugins；旧布局 → 实例自己的 plugins/。"""
+        b = {"dir": os.path.join(self.root, "accounts", "740979632")}
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(api.__file__)))
+        self.assertEqual(os.path.join(repo_root, "plugins"), api._plugins_dir(b))
+        legacy = os.path.join(self.root, "old-inst")
+        os.makedirs(os.path.join(legacy, "plugins"))
+        self.assertEqual(os.path.join(legacy, "plugins"), api._plugins_dir({"dir": legacy}))
+
+
 if __name__ == "__main__":
     unittest.main()

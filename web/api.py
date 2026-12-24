@@ -674,7 +674,7 @@ def _toggles_payload(b, plugin_keys):
     tg['toggles'] = {gid: raw_toggles.get(gid, {p: False for p in tg['plugins']}) for gid in all_groups}
     tg['groupInfo'] = group_info
     tg['_pluginMeta'] = {k: {'name_cn': v['name_cn'], 'name_en': v['name_en']}
-                         for k, v in _pt.get_plugin_meta(None, os.path.join(b['dir'], 'plugins')).items()}
+                         for k, v in _pt.get_plugin_meta(None, _plugins_dir(b)).items()}
     # AI 对话模式（按群）：群里有单独设置就用它，否则回落全局 chat_mode
     pc = read_json(os.path.join(b['dir'], 'data', 'persona_config.json')) or {}
     gmodes = pc.get('group_chat_modes') or {}
@@ -931,7 +931,7 @@ def instance_settings(b):
         'bot_qq': display_id,
         'bot_name': b.get('name') or '', 
         'has_wordlib_config': os.path.exists(wl_path),
-        'has_wordlib_plugin': os.path.exists(os.path.join(b['dir'], 'plugins', 'wordlib.py')),
+        'has_wordlib_plugin': os.path.exists(os.path.join(_plugins_dir(b), 'wordlib.py')),
         'mode': mode,
         'mode_label': MODE_LABELS.get(mode, mode),
         'transports': [str(x) for x in transports],
@@ -1021,7 +1021,7 @@ def _read_declared_schema_raw(src_path):
 def _plugin_cfg_payload(b, meta, pkey=None):
     """一个插件的完整配置数据：声明字段 + 当前值 + 是否声明 + schema 自身的问题"""
     dd = os.path.join(b['dir'], 'data')
-    pd = os.path.join(b['dir'], 'plugins')
+    pd = _plugins_dir(b)
     cf = (meta or {}).get('config_file') or ''
     cfg = read_json(os.path.join(dd, cf)) if cf else {}
     declared, declared_by, errs = _read_declared_schema(_plugin_source_path(pd, meta))
@@ -1330,7 +1330,7 @@ def bot_settings(num):
 
         note = '设置已保存'
         wl_path = os.path.join(b['dir'], 'data', 'wordlib_config.json')
-        if os.path.exists(wl_path) or os.path.exists(os.path.join(b['dir'], 'plugins', 'wordlib.py')):
+        if os.path.exists(wl_path) or os.path.exists(os.path.join(_plugins_dir(b), 'wordlib.py')):
             # 旧版词库还读自己的 admins：镜像一份，避免"面板删了但旧通道还认"
             wl = read_json(wl_path)
             if wl.get('admins') != admins:
@@ -1775,7 +1775,7 @@ def get_plugins(num):
     if num not in BOTS: return jsonify({'error': '无效编号'}), 404
     b = BOTS[num]
     dd = os.path.join(b['dir'], 'data')
-    pd = os.path.join(b['dir'], 'plugins')
+    pd = _plugins_dir(b)
     import utils.plugin_toggle as _pt
 
     plugins = {}
@@ -1847,7 +1847,7 @@ def get_plugin_schema(num, pkey):
     """
     if num not in BOTS: return jsonify({'ok': False, 'error': '无效编号'}), 404
     b = BOTS[num]
-    pd = os.path.join(b['dir'], 'plugins')
+    pd = _plugins_dir(b)
     import utils.plugin_toggle as _pt
     meta = _pt.get_plugin_meta(pkey, pd)
     if not meta:
@@ -1980,9 +1980,21 @@ def _portal_accounts():
     return out
 
 
+def _plugins_dir(b):
+    """插件目录：旧单实例布局 = <实例>/plugins；单进程多账号（accounts/<QQ>）→ 共享 <root>/plugins。"""
+    d = os.path.join(b.get('dir', ''), 'plugins')
+    if os.path.isdir(d):
+        return d
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    shared = os.path.join(root, 'plugins')
+    if os.path.isdir(shared):
+        return shared
+    return d
+
+
 def _page_ctx(b, num, page):
     """页面片段需要的上下文；只取该页真正要用的东西（少一次请求就快一点）"""
-    pd = os.path.join(b['dir'], 'plugins')
+    pd = _plugins_dir(b)
     dd = os.path.join(b['dir'], 'data')
     import utils.plugin_toggle as _pt
     avail = list(_pt.get_available_plugins(pd))
@@ -2277,7 +2289,7 @@ def save_config(num):
 
     b = BOTS[num]
     dd = os.path.join(b['dir'], 'data')
-    pd = os.path.join(b['dir'], 'plugins')
+    pd = _plugins_dir(b)
 
     import utils.plugin_toggle as _pt
     meta = _pt.get_plugin_meta(plugin, pd)
