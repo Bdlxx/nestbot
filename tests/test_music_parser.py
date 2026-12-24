@@ -607,6 +607,11 @@ class SchemaTest(unittest.TestCase):
     def test_voice_prefix_default(self):
         self.assertEqual("点歌语音", mp.DEFAULT_CONFIG["commands"]["voice_prefix"])
 
+    def test_voice_seconds_allows_long_voice(self):
+        # 2026-12-25 实测：官方 90s 语音上传成功（不是 60s 上限）；mp3 后上限提到 300
+        f = mp.__config_schema__["setting_voice_seconds"]
+        self.assertGreaterEqual(f["max"], 300)
+
 
 class DownloadTest(_Base):
     def test_download_button_in_markdown(self):
