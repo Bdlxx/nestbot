@@ -576,7 +576,7 @@ DEFAULT_MESSAGES = {
 }
 
 # ========== 签到/好感度/昵称/排行榜配置 ==========
-SIGN_COMMANDS = [v for v in [cmd("sign1"), cmd("sign2")] if v]
+SIGN_COMMANDS = [v for v in [cmd("sign1", f"{BOT_NAME}签到"), cmd("sign2", "签到")] if v]
 FAVOR_ADD_RANGE = (0, setting("favor_add_max", 3))
 FAVOR_MINUS_RANGE = (0, setting("favor_minus_max", 2))
 NICKNAME_COMMAND = cmd("nickname", f"{BOT_NAME}以后叫我")
@@ -585,7 +585,7 @@ RANK_COMMAND = cmd("rank", "签到排行")
 RANK_TOP_N = setting("rank_top_n", 10)
 
 # ========== 赞我功能配置 ==========
-PRAISE_COMMANDS = [v for v in [cmd("praise1")] if v]
+PRAISE_COMMANDS = [v for v in [cmd("praise1", f"{BOT_NAME}赞我")] if v]
 PRAISE_COUNT = setting("praise_count", 10)
 # =========================================
 
@@ -604,14 +604,14 @@ def _refresh_command_constants():
     DELETE_WORD_COMMAND = cmd("delete", f"{BOT_NAME}忘掉")
     QUERY_WORD_COMMAND = cmd("query", f"{BOT_NAME}回忆一下")
     ENCODE_COMMAND = cmd("encode", "转码")
-    SIGN_COMMANDS = [v for v in [cmd("sign1"), cmd("sign2")] if v]
+    SIGN_COMMANDS = [v for v in [cmd("sign1", f"{BOT_NAME}签到"), cmd("sign2", "签到")] if v]
     FAVOR_ADD_RANGE = (0, setting("favor_add_max", 3))
     FAVOR_MINUS_RANGE = (0, setting("favor_minus_max", 2))
     NICKNAME_COMMAND = cmd("nickname", f"{BOT_NAME}以后叫我")
     NICKNAME_NEED_FAVOR = setting("nickname_need_favor", 10)
     RANK_COMMAND = cmd("rank", "签到排行")
     RANK_TOP_N = setting("rank_top_n", 10)
-    PRAISE_COMMANDS = [v for v in [cmd("praise1")] if v]
+    PRAISE_COMMANDS = [v for v in [cmd("praise1", f"{BOT_NAME}赞我")] if v]
     PRAISE_COUNT = setting("praise_count", 10)
 
 # 用户两步式添加状态
