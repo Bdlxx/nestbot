@@ -1,6 +1,7 @@
 # utils/log.py — NapCat 风格分级日志
 # 格式：MM-DD HH:MM:SS [级别] bot名 | 内容
 # 示例：08-22 09:35:32 [info] 依星 | 接收 <- 群聊 [群名(群号)] [昵称(QQ)] [图片]
+import contextvars
 import time
 import threading
 
@@ -29,20 +30,27 @@ def bot_name():
         return 'Bot'
 
 
-# 当前处理插件（由 main.py 分发插件时设置，发送日志标注来源插件）
-_current_plugin = [None]
-_plugin_lock = threading.Lock()
+# 当前处理插件（ContextVar：每账号/每线程一份；由 main 分发插件时设置）
+_CURRENT_PLUGIN = contextvars.ContextVar("nestbot_current_plugin", default=None)
 
 
 def set_current_plugin(name):
     """main.py 调用插件 handler 前设置；handler 返回后清空"""
-    with _plugin_lock:
-        _current_plugin[0] = name
+    _CURRENT_PLUGIN.set(name)
 
 
 def get_current_plugin():
-    with _plugin_lock:
-        return _current_plugin[0]
+    return _CURRENT_PLUGIN.get()
+
+
+def _ak():
+    """账号 key（名称缓存按账号分开；无上下文 = 旧单实例）。"""
+    try:
+        from utils.account import current_account_optional
+        acct = current_account_optional()
+        return acct.qq if acct is not None else ""
+    except Exception:
+        return ""
 
 
 def bot_label():
@@ -100,7 +108,7 @@ def _remember(key, name):
 
 def get_group_name(gid):
     """获取群名（带 10 分钟缓存）；失败返回空串"""
-    cached = _cached(('g', gid))
+    cached = _cached((_ak(), 'g', gid))
     if cached is not None:
         return cached
     name = ''
@@ -111,13 +119,13 @@ def get_group_name(gid):
             name = (r.get('data') or {}).get('group_name', '') or ''
     except Exception:
         pass
-    _remember(('g', gid), name)
+    _remember((_ak(), 'g', gid), name)
     return name
 
 
 def get_nickname(uid):
     """获取用户昵称（带 10 分钟缓存）；失败返回空串"""
-    cached = _cached(('u', uid))
+    cached = _cached((_ak(), 'u', uid))
     if cached is not None:
         return cached
     nick = ''
@@ -128,7 +136,7 @@ def get_nickname(uid):
             nick = (r.get('data') or {}).get('nickname', '') or ''
     except Exception:
         pass
-    _remember(('u', uid), nick)
+    _remember((_ak(), 'u', uid), nick)
     return nick
 
 

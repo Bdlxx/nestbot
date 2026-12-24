@@ -22,14 +22,18 @@ import os
 import threading
 import time
 
-_INSTANCE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PATH = os.path.join(_INSTANCE, "data", "group_membership.json")
+def _path():
+    """按当前账号取 group_membership.json（旧单实例模式 = 本文件的上一级/data）。"""
+    from utils.paths import data_dir
+    return os.path.join(data_dir(), "group_membership.json")
+
+
 _lock = threading.Lock()
 
 
 def _read() -> dict:
     try:
-        with open(PATH, encoding="utf-8") as f:
+        with open(_path(), encoding="utf-8") as f:
             d = json.load(f) or {}
     except Exception:
         d = {}
@@ -40,14 +44,15 @@ def _read() -> dict:
 
 def _write(d: dict) -> None:
     try:
-        os.makedirs(os.path.dirname(PATH), exist_ok=True)
-        tmp = PATH + ".tmp"
+        path = _path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
         d["updated"] = int(time.time())
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False)
-        os.replace(tmp, PATH)
+        os.replace(tmp, path)
         try:
-            os.chmod(PATH, 0o644)
+            os.chmod(path, 0o644)
         except Exception:
             pass
     except Exception:
@@ -119,19 +124,21 @@ def napcat_in_group(gid: str, max_age: int = 900) -> bool:
     return bool(rec.get("in"))
 
 
-_BIND_CACHE = {"ts": 0.0, "ids": set()}
+_BIND_CACHE = {}      # path -> (ts, ids)：多账号下按文件路径分
 
 
 def _bound_group_ids() -> set:
     """官方已绑定的群号（qq_bindings.json，60 秒缓存）——官方的权威"在群"来源。"""
+    from utils.paths import data_dir
+    path = os.path.join(data_dir(), "qq_bindings.json")
     now = time.time()
-    if _BIND_CACHE["ts"] and now - _BIND_CACHE["ts"] < 60:
-        return _BIND_CACHE["ids"]
+    hit = _BIND_CACHE.get(path)
+    if hit and now - hit[0] < 60:
+        return hit[1]
     ids = set()
     try:
         import json as _json
-        inst = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(inst, "data", "qq_bindings.json"), encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             d = _json.load(f) or {}
         for _oid, g in (d.get("groups") or {}).items():
             gid = str((g or {}).get("group_id") or "")
@@ -139,8 +146,7 @@ def _bound_group_ids() -> set:
                 ids.add(gid)
     except Exception:
         pass
-    _BIND_CACHE["ts"] = now
-    _BIND_CACHE["ids"] = ids
+    _BIND_CACHE[path] = (now, ids)
     return ids
 
 
@@ -178,28 +184,17 @@ def group_channel_state(gid: str) -> str:
     return "none"
 
 
-_CHANNEL_MODE_CACHE = {"ts": 0.0, "cfg": {}}
-
-
 def _channel_mode_cfg() -> dict:
-    """实例 config 里的通道管控：CHANNEL_MODE（全局默认）+ GROUP_CHANNEL_MODE（按群覆盖）。"""
-    now = time.time()
-    cache = _CHANNEL_MODE_CACHE
-    if cache["ts"] and now - cache["ts"] < 30:
-        return cache["cfg"]
-    cfg = {}
+    """当前账号 config 里的通道管控：CHANNEL_MODE（全局默认）+ GROUP_CHANNEL_MODE（按群覆盖）。"""
+    cfg = {"global": "auto", "groups": {}}
     try:
-        import json as _json
-        inst = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(inst, "config.json"), encoding="utf-8") as f:
-            d = _json.load(f) or {}
+        from utils.config import load_config
+        d = load_config() or {}
         cfg["global"] = str(d.get("CHANNEL_MODE") or "auto").strip().lower()
         cfg["groups"] = {str(k): str(v).strip().lower()
                          for k, v in (d.get("GROUP_CHANNEL_MODE") or {}).items()}
     except Exception:
-        cfg = {"global": "auto", "groups": {}}
-    cache["ts"] = now
-    cache["cfg"] = cfg
+        pass
     return cfg
 
 

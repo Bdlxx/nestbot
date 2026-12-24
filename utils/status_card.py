@@ -14,8 +14,14 @@ import time
 
 from PIL import Image, ImageDraw, ImageFont
 
-_BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 代码根（assets 字体在这里）
 _CACHE = {}
+
+
+def _data_dir():
+    from utils.paths import data_dir
+    return data_dir()
+
 
 W, H = 750, 1000          # 竖屏 4:3（高:宽 = 4:3）
 M = 40                    # 卡片外边距
@@ -125,7 +131,7 @@ def render_status(title, subtitle, rows, out_path=None, footer=None, avatar=None
     d.text((W / 2, H - 46), footer or "", font=_font(False, 15), fill="#8b97a6", anchor="mm")
 
     if out_path is None:
-        out_dir = os.path.join(_BASE, "data", "status_img")
+        out_dir = os.path.join(_data_dir(), "status_img")
         os.makedirs(out_dir, exist_ok=True)
         out_path = os.path.join(out_dir, f"status_{int(time.time() * 1000)}.png")
     img.save(out_path, "PNG")
@@ -206,7 +212,7 @@ def render_instance_status(model, out_path=None):
            fill="#8b97a6", anchor="mm")
 
     if out_path is None:
-        out_dir = os.path.join(_BASE, "data", "status_img")
+        out_dir = os.path.join(_data_dir(), "status_img")
         os.makedirs(out_dir, exist_ok=True)
         out_path = os.path.join(out_dir, f"instances_{int(time.time() * 1000)}.png")
     img.save(out_path, "PNG")

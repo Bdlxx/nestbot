@@ -1661,8 +1661,8 @@ class QQOfficialRuntime:
         # 双接入时主程序装了 delivery router，会按 transport 直发，不需要占全局 ws。
         import utils.ws
         if getattr(self, "install_global", True):
-            utils.ws.ws = (self.store.wrap_ws(self.shim, "official")
-                           if getattr(self, "store", None) is not None else self.shim)
+            utils.ws.set_ws(self.store.wrap_ws(self.shim, "official")
+                            if getattr(self, "store", None) is not None else self.shim)
             # 2026-12-04：set_http_backend 原来漏在这个开关外面 —— dual 实例
             # （install_global=False）也会被装上官方后端，于是 NapCat 侧的
             # send_like / get_group_member_list / get_group_info 全被官方语义接管：

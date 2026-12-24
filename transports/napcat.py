@@ -108,9 +108,9 @@ class NapcatTransport(Transport):
                 pass
         self._online = False
         # 只清自己那条连接：P2 起同一进程可能还有别的 transport
-        cur = getattr(utils.ws, "ws", None)
+        cur = utils.ws.get_ws()
         if cur is not None and (cur is ws or cur is proxy):
-            utils.ws.ws = None
+            utils.ws.set_ws(None)
 
     def capabilities(self) -> Capabilities:
         # NapCat / OneBot v11：除 markdown / 结构化 ark 外基本都能发
@@ -131,7 +131,7 @@ class NapcatTransport(Transport):
         self._online = True
         self._last_rx_at = time.time()
         self._ws_proxy = self.store.wrap_ws(ws, self.name) if self.store is not None else ws
-        utils.ws.ws = self._ws_proxy
+        utils.ws.set_ws(self._ws_proxy)
         self._log("WebSocket 连接成功，等待事件...")
         # 群成员状态：连上就先同步一次，之后每 5 分钟一次（写 data/group_membership.json）
         if not getattr(self, "_group_state_started", False):
@@ -167,9 +167,9 @@ class NapcatTransport(Transport):
         self._online = False
         self._log("连接已关闭")
         # 只清自己那条连接：P2 起同一进程可能还有别的 transport
-        cur = getattr(utils.ws, "ws", None)
+        cur = utils.ws.get_ws()
         if cur is not None and (cur is ws or cur is self._ws_proxy):
-            utils.ws.ws = None
+            utils.ws.set_ws(None)
         self._ws_proxy = None
 
     def _on_error(self, ws, error) -> None:
@@ -224,7 +224,7 @@ class NapcatTransport(Transport):
 
         P0 阶段 `utils.api` 仍直接写 `utils.ws.ws`，这里只提供统一入口给后续阶段用。
         """
-        ws = self.ws or getattr(utils.ws, "ws", None)
+        ws = self.ws or utils.ws.get_ws()
         if ws is None:
             print("WebSocket 未连接，无法发送")
             return False

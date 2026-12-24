@@ -17,7 +17,6 @@ import time
 
 from utils.timeutil import fmt as _tz_fmt, stamp as _tz_stamp
 
-_BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_WORDS = ("#在线状态", "#实例状态")
 STALE_AFTER = 180            # 秒：online-watch 60s 一次，3 次没更新就算过期
 
@@ -73,14 +72,28 @@ def _home():
 
 
 def _discover(home):
-    """扫 home 下带 config.json 的目录（跳过 RETIRED）。返回 [{qq,name,mode,dir,cfg}]。"""
+    """扫 home（新布局：home/accounts/<QQ>/）下带 config.json 的目录（跳过 RETIRED）。
+
+    返回 [{qq,name,mode,dir,cfg}]；也兼容旧布局（home 下直接是 <QQ>/ 目录）。
+    """
     out = []
-    try:
-        names = sorted(os.listdir(home))
-    except Exception:
-        names = []
-    for nm in names:
-        d = os.path.join(home, nm)
+    bases = []
+    acc = os.path.join(home, "accounts")
+    if os.path.isdir(acc):
+        bases.append(acc)
+    bases.append(home)
+    names = []
+    for base in bases:
+      try:
+        for nm in sorted(os.listdir(base)):
+            d = os.path.join(base, nm)
+            if d not in [x[0] for x in names]:
+                names.append((d, nm))
+      except Exception:
+        pass
+    for d, nm in names:
+        if False:
+            pass
         cfgp = os.path.join(d, "config.json")
         if not os.path.isfile(cfgp):
             continue

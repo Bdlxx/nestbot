@@ -38,7 +38,7 @@ class FakeShim:
 
 class DualSenderTest(unittest.TestCase):
     def setUp(self):
-        utils.api._SENT_ROUTES.clear()
+        utils.api.reset_api_states()
         utils.api.set_delete_handler(None)
         self.tmp = tempfile.TemporaryDirectory()
         os.makedirs(os.path.join(self.tmp.name, "data"), exist_ok=True)

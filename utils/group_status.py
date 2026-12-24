@@ -13,7 +13,19 @@ import time
 import utils.status_card as _card
 from utils.api import send_message
 
-_BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def _base():
+    from utils.paths import instance_dir
+    return instance_dir()
+
+
+def _data_dir():
+    from utils.paths import data_dir
+    return data_dir()
+
+
+def _plugins_dir():
+    from utils.paths import plugin_dir
+    return plugin_dir()
 
 _C_FG = {"on": "#15803d", "off": "#94a3b8", "mode": "#6d28d9"}
 _C_BG = {"on": "#e9f8f0", "off": "#f2f4f8", "mode": "#f3ecff"}
@@ -43,7 +55,7 @@ def _plugin_rows(gid):
     rows = []
     try:
         import utils.plugin_toggle as pt
-        meta = pt.get_plugin_meta(None, os.path.join(_BASE, "plugins")) or {}
+        meta = pt.get_plugin_meta(None, _plugins_dir()) or {}
         order = ["wordlib", "pseudo", "video_parser", "marry", "jm_downloader"]
         keys = [k for k in order if k in meta] + [k for k in meta if k not in order]
         for k in keys:
@@ -65,7 +77,7 @@ def _plugin_rows(gid):
 
 def _group_avatar(gid):
     """群头像（缓存 1 天）；取不到返回 None"""
-    cache_dir = os.path.join(_BASE, "data", "status_img", "avatars")
+    cache_dir = os.path.join(_data_dir(), "status_img", "avatars")
     path = os.path.join(cache_dir, f"{gid}.png")
     try:
         if os.path.isfile(path) and (time.time() - os.path.getmtime(path)) < 86400:
@@ -84,7 +96,7 @@ def _group_avatar(gid):
 
 def _group_mode(gid):
     try:
-        with open(os.path.join(_BASE, "data", "persona_config.json"), encoding="utf-8") as f:
+        with open(os.path.join(_data_dir(), "persona_config.json"), encoding="utf-8") as f:
             pc = json.load(f)
     except Exception:
         return "normal"
@@ -95,7 +107,7 @@ def _group_mode(gid):
 
 def _chat_mode_desc(gid):
     try:
-        with open(os.path.join(_BASE, "data", "persona_config.json"), encoding="utf-8") as f:
+        with open(os.path.join(_data_dir(), "persona_config.json"), encoding="utf-8") as f:
             pc = json.load(f)
     except Exception:
         return ""

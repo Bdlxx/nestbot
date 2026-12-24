@@ -13,10 +13,17 @@ import os
 import re
 import importlib.util
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
-os.makedirs(DATA_DIR, exist_ok=True)
+# None = 动态按当前账号的 data_dir；测试可以 monkeypatch 成具体文件路径
+TOGGLE_FILE = None
 
-TOGGLE_FILE = os.path.join(DATA_DIR, "plugin_toggle.json")
+
+def _toggle_file(data_dir=None):
+    if data_dir:
+        return os.path.join(data_dir, "plugin_toggle.json")
+    if TOGGLE_FILE:
+        return TOGGLE_FILE
+    from utils.paths import data_dir as _dd
+    return os.path.join(_dd(), "plugin_toggle.json")
 
 # ========== 插件元数据注册表 ==========
 # 在此添加新插件，WebUI 会自动识别并显示
@@ -193,7 +200,7 @@ def _load(data_dir=None):
     面板保存与 bot 逐条消息读会撞车（`_save` 原来是原地截断写），返回 {} 会让
     `is_enabled()` 对该条消息全部判 False —— 表现为"所有插件在群里突然全关"。
     """
-    toggle_file = os.path.join(data_dir, "plugin_toggle.json") if data_dir else TOGGLE_FILE
+    toggle_file = _toggle_file(data_dir)
     if not os.path.exists(toggle_file):
         return {}
     try:
@@ -216,9 +223,8 @@ def _save(data, data_dir=None):
     """保存开关数据（原子写：临时文件 + os.replace）
     data_dir: 指定数据目录，为 None 时使用默认目录
     """
-    toggle_file = os.path.join(data_dir, "plugin_toggle.json") if data_dir else TOGGLE_FILE
-    if data_dir:
-        os.makedirs(data_dir, exist_ok=True)
+    toggle_file = _toggle_file(data_dir)
+    os.makedirs(os.path.dirname(toggle_file) or ".", exist_ok=True)
     note = None
     if os.path.exists(toggle_file):
         try:

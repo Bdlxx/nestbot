@@ -7,6 +7,48 @@ import requests
 import utils.ws
 from utils.config import get_napcat_http, get_access_token
 
+
+# ====== 每账号状态（单进程多账号；旧单实例模式走 "__default__"）======
+class _ApiState:
+    __slots__ = ("http_backend", "echo_callbacks", "echo_lock", "send_router",
+                 "sent_routes", "delete_handler", "prefer_handler", "bound_handler",
+                 "image_uploader", "interaction_handlers")
+
+    def __init__(self):
+        self.http_backend = None
+        self.echo_callbacks = {}
+        self.echo_lock = threading.Lock()
+        self.send_router = None
+        self.sent_routes = {}
+        self.delete_handler = None
+        self.prefer_handler = None
+        self.bound_handler = None
+        self.image_uploader = None
+        self.interaction_handlers = []
+
+
+_API_STATES = {}
+_API_STATES_LOCK = threading.Lock()
+
+
+def _st():
+    """当前账号的 ApiState（没有账号上下文时是 __default__，兼容旧单实例/测试）。"""
+    from utils.account import current_account_optional
+    acct = current_account_optional()
+    key = acct.qq if acct is not None else "__default__"
+    with _API_STATES_LOCK:
+        st = _API_STATES.get(key)
+        if st is None:
+            st = _ApiState()
+            _API_STATES[key] = st
+        return st
+
+
+def reset_api_states():
+    """测试用：清掉所有账号的 api 状态（等价以前直接清 _st().sent_routes 等）。"""
+    with _API_STATES_LOCK:
+        _API_STATES.clear()
+
 _B64_RE = re.compile(r"base64://[A-Za-z0-9+/=]{40,}")
 
 
@@ -36,7 +78,6 @@ def _napcat_token() -> str:
 # 默认 None → 走 NapCat HTTP。QQ 官方机器人实例在启动时安装自己的实现
 # （见 platforms/qq_official.py），把 get_group_info / send_like 之类的
 # NapCat API 翻译成官方平台能做的操作或明确的失败。
-_HTTP_BACKEND = None
 
 
 def set_http_backend(fn):
@@ -44,74 +85,62 @@ def set_http_backend(fn):
 
     装上之后**不再回退**到 NapCat 地址（那个地址在官方机器人实例里没有意义）。
     """
-    global _HTTP_BACKEND
-    _HTTP_BACKEND = fn
+    _st().http_backend = fn
 
 # ====== WS 发送回调（echo → message_id）======
 # 插件通过 ws_send 发送带 echo 的请求，NapCat 返回响应时由主程序
 # handle_ws_echo 分发到回调（如拿 message_id 调度撤回）
-_echo_callbacks = {}
-_echo_lock = threading.Lock()
 
 # ====== 出站投递器（P3，可选）======
-# None → 维持原来的"直接写 utils.ws.ws"；装上之后 send_message / ws_send /
+# None → 维持原来的"直接写 utils.ws.get_ws()"；装上之后 send_message / ws_send /
 # send_forward_msg 交给 delivery.router 按 transport 能力分段发送。
-_SEND_ROUTER = None
 
 # ====== 出站消息 → transport 映射（撤回用）======
 # 双接入时同一条消息可能由官方或 NapCat 发出；ws_delete_msg 只有 message_id，
 # 靠发送回执把它记下来，撤回时才知道该找哪条通道。
-_SENT_ROUTES = {}
 _ROUTE_MAX = 2000
-_DELETE_HANDLER = None
-_PREFER_HANDLER = None
-_BOUND_HANDLER = None
-_IMAGE_UPLOADER = None
 
 
 def set_image_uploader(fn):
     """安装「上传 Markdown 图片素材」回调（双接入用官方素材接口）。"""
-    global _IMAGE_UPLOADER
-    _IMAGE_UPLOADER = fn
+    _st().image_uploader = fn
 
 
 def upload_markdown_image(data: bytes) -> str:
     """上传图片到官方素材库，返回 qqbot-media://image/v1/<token>；未安装返回空。"""
-    if _IMAGE_UPLOADER is None:
+    if _st().image_uploader is None:
         return ""
     try:
-        return str(_IMAGE_UPLOADER(bytes(data)) or "")
+        return str(_st().image_uploader(bytes(data)) or "")
     except Exception:
         return ""
 
 
 def set_bound_handler(fn):
     """安装「官方是否在这个会话可用（有群绑定）」回调（双接入用）。"""
-    global _BOUND_HANDLER
-    _BOUND_HANDLER = fn
+    _st().bound_handler = fn
 
 
 def official_bound(event):
     """官方在这个群是否真的可用（有绑定）；没有就别用官方同款卡片。"""
-    if _BOUND_HANDLER is None:
+    if _st().bound_handler is None:
         return False
     try:
-        return bool(_BOUND_HANDLER(event))
+        return bool(_st().bound_handler(event))
     except Exception:
         return False
 
 
 def set_prefer_handler(fn):
     """安装「这个会话优先用哪条通道发」的回调（双接入用）。"""
-    global _PREFER_HANDLER
-    _PREFER_HANDLER = fn
+    _st().prefer_handler = fn
 
 
 def prefer_transport(event):
     """返回本会话优先发送的 transport（官方在群且在线 → official）。"""
-    if _PREFER_HANDLER is not None:
+    if _st().prefer_handler is not None:
         try:
-            return str(_PREFER_HANDLER(event) or "")
+            return str(_st().prefer_handler(event) or "")
         except Exception:
             return ""
     try:
@@ -122,21 +151,20 @@ def prefer_transport(event):
 
 def set_delete_handler(fn):
     """安装按 transport 撤回的处理函数：fn(message_id, transport) -> bool。"""
-    global _DELETE_HANDLER
-    _DELETE_HANDLER = fn
+    _st().delete_handler = fn
 
 
 def has_send_router():
     """是否装了双接入投递器（插件据此决定能不能发 markdown 卡片）。"""
-    return _SEND_ROUTER is not None
+    return _st().send_router is not None
 
 
 def upload_media(event, path):
     """把本地图片/文件上传到官方素材库，返回 qqbot-media:// 引用；不可用时返回 ""。"""
-    if _SEND_ROUTER is None:
+    if _st().send_router is None:
         return ""
     try:
-        return _SEND_ROUTER.upload(event, path) or ""
+        return _st().send_router.upload(event, path) or ""
     except Exception as e:
         print(f"上传素材失败：{type(e).__name__}: {e}")
         return ""
@@ -147,29 +175,28 @@ def remember_sent(message_id, transport):
     if message_id in (None, "") or not transport:
         return
     mid = str(message_id)
-    with _echo_lock:
-        _SENT_ROUTES[mid] = str(transport)
-        if len(_SENT_ROUTES) > _ROUTE_MAX:
-            for k in list(_SENT_ROUTES)[: len(_SENT_ROUTES) - _ROUTE_MAX]:
-                _SENT_ROUTES.pop(k, None)
+    with _st().echo_lock:
+        _st().sent_routes[mid] = str(transport)
+        if len(_st().sent_routes) > _ROUTE_MAX:
+            for k in list(_st().sent_routes)[: len(_st().sent_routes) - _ROUTE_MAX]:
+                _st().sent_routes.pop(k, None)
 
 
 # ---------------------------------------------------------------- 互动回调
 # 官方「回调按钮」被点击时，platforms/qq_official.py 先 ack 平台，再把 button_data
 # 交给这里注册的处理器（插件在导入时 register_interaction_handler 注册自己的）。
 # 处理器返回 True 表示已处理。
-_INTERACTION_HANDLERS = []
 
 
 def register_interaction_handler(fn):
     """注册按钮回调处理器：fn(payload) -> bool。payload 含 data/group_id/group_openid/user_openid。"""
-    if fn not in _INTERACTION_HANDLERS:
-        _INTERACTION_HANDLERS.append(fn)
+    if fn not in _st().interaction_handlers:
+        _st().interaction_handlers.append(fn)
     return fn
 
 
 def dispatch_interaction(payload: dict) -> bool:
-    for fn in list(_INTERACTION_HANDLERS):
+    for fn in list(_st().interaction_handlers):
         try:
             if fn(payload):
                 return True
@@ -180,23 +207,22 @@ def dispatch_interaction(payload: dict) -> bool:
 
 def set_send_router(router):
     """安装投递器（传 None 卸载）。组装器启用双接入时才装。"""
-    global _SEND_ROUTER
-    _SEND_ROUTER = router
+    _st().send_router = router
 
 
 def register_echo(echo, cb):
     """给 transport 层用：登记 echo 回调（等价于 ws_send 内部的注册）。"""
     if not echo:
         return
-    with _echo_lock:
-        _echo_callbacks[echo] = cb
+    with _st().echo_lock:
+        _st().echo_callbacks[echo] = cb
 
 
 def ws_send(event, message, on_ok=None, echo=None):
     """通过 WebSocket 发送消息，NapCat 返回响应时调用 on_ok(data)。
     data 含 message_id（真实发送成功的标识）。返回 True 表示已发送。"""
-    if _SEND_ROUTER is not None:
-        return _SEND_ROUTER.send(event, message, on_ok=on_ok, echo=echo)
+    if _st().send_router is not None:
+        return _st().send_router.send(event, message, on_ok=on_ok, echo=echo)
     msg_type = event.get("message_type")
     user_id = event.get("user_id")
     group_id = event.get("group_id") if msg_type == "group" else None
@@ -216,14 +242,14 @@ def ws_send(event, message, on_ok=None, echo=None):
     request = {"action": action, "params": params, "echo": echo}
     request_str = json.dumps(request, ensure_ascii=False)
 
-    if not utils.ws.ws:
+    if not utils.ws.get_ws():
         print("WebSocket 未连接，无法发送")
         return False
 
     if on_ok is not None:
-        with _echo_lock:
-            _echo_callbacks[echo] = on_ok
-    utils.ws.ws.send(request_str)
+        with _st().echo_lock:
+            _st().echo_callbacks[echo] = on_ok
+    utils.ws.get_ws().send(request_str)
     # NapCat 风格发送日志（不打印完整 JSON）
     try:
         from utils.log import log, log_msg_event
@@ -239,8 +265,8 @@ def handle_ws_echo(event):
     echo = event.get("echo")
     if not echo:
         return
-    with _echo_lock:
-        cb = _echo_callbacks.pop(echo, None)
+    with _st().echo_lock:
+        cb = _st().echo_callbacks.pop(echo, None)
     if cb:
         try:
             cb(event)
@@ -251,15 +277,15 @@ def handle_ws_echo(event):
 def ws_delete_msg(message_id):
     """撤回消息：双接入时按发送记录路由到对应 transport；否则走原 WebSocket。"""
     mid = str(message_id)
-    with _echo_lock:
-        transport = _SENT_ROUTES.get(mid)
-    if transport and _DELETE_HANDLER is not None:
+    with _st().echo_lock:
+        transport = _st().sent_routes.get(mid)
+    if transport and _st().delete_handler is not None:
         try:
-            return bool(_DELETE_HANDLER(mid, transport))
+            return bool(_st().delete_handler(mid, transport))
         except Exception as e:
             print(f"撤回失败（{transport}）：{type(e).__name__}: {e}")
             return False
-    if not utils.ws.ws:
+    if not utils.ws.get_ws():
         print("WebSocket 未连接，无法撤回")
         return False
     request = {
@@ -267,7 +293,7 @@ def ws_delete_msg(message_id):
         "params": {"message_id": message_id},
         "echo": f"del_{message_id}_{time.time()}",
     }
-    utils.ws.ws.send(json.dumps(request, ensure_ascii=False))
+    utils.ws.get_ws().send(json.dumps(request, ensure_ascii=False))
     return True
 
 
@@ -277,8 +303,8 @@ def send_forward_msg(event, nodes, news=None):
     news: 可选，自定义卡片外显文字列表 [{"text": "..."}, ...]
           （NapCat ForwardMsgBuilder 支持，控制合并转发卡片每行显示）
     """
-    if _SEND_ROUTER is not None:
-        return _SEND_ROUTER.forward(event, nodes, news=news)
+    if _st().send_router is not None:
+        return _st().send_router.forward(event, nodes, news=news)
     msg_type = event.get("message_type")
     user_id = event.get("user_id")
     group_id = event.get("group_id") if msg_type == "group" else None
@@ -315,8 +341,8 @@ def send_forward_msg(event, nodes, news=None):
 
     request_str = json.dumps(request, ensure_ascii=False)
 
-    if utils.ws.ws:
-        utils.ws.ws.send(request_str)
+    if utils.ws.get_ws():
+        utils.ws.get_ws().send(request_str)
         try:
             from utils.log import log
             log('info', f'发送 -> 合并转发 ({len(nodes)} 条)')
@@ -332,8 +358,8 @@ def send_message(event, message):
     """通过 WebSocket 发送消息，message 可以是字符串或消息段列表。
     含 forward（合并转发）段时自动改用 send_forward_msg（QQ 合并转发需
     send_group_forward_msg 动作，send_group_msg 无法解析 forward 段）"""
-    if _SEND_ROUTER is not None:
-        return _SEND_ROUTER.send(event, message)
+    if _st().send_router is not None:
+        return _st().send_router.send(event, message)
     msg_type = event.get("message_type")
     user_id = event.get("user_id")
     group_id = event.get("group_id") if msg_type == "group" else None
@@ -377,8 +403,8 @@ def send_message(event, message):
 
     request_str = json.dumps(request, ensure_ascii=False)
 
-    if utils.ws.ws:
-        utils.ws.ws.send(request_str)
+    if utils.ws.get_ws():
+        utils.ws.get_ws().send(request_str)
         # NapCat 风格发送日志（不打印完整 JSON）
         try:
             from utils.log import log, log_msg_event
@@ -391,7 +417,7 @@ def send_message(event, message):
         print("WebSocket 未连接，无法发送")
 
 def http_get_napcat(action, params=None):
-    """NapCat HTTP 直连（**不受** `_HTTP_BACKEND` 影响）。
+    """NapCat HTTP 直连（**不受** `_st().http_backend` 影响）。
 
     两个用途：
     1. 没装平台后端时的默认查询路径（`http_get` 的最后一步）；
@@ -421,9 +447,9 @@ def http_get(action, params=None):
     若实例安装了平台后端（QQ 官方机器人），先问后端；后端返回 None 表示
     "这个平台做不到"，直接返回 None，不再去连不存在的 NapCat。
     """
-    if _HTTP_BACKEND is not None:
+    if _st().http_backend is not None:
         try:
-            return _HTTP_BACKEND(action, params or {})
+            return _st().http_backend(action, params or {})
         except Exception as e:
             print(f"平台后端 {action} 异常: {e}")
             return None

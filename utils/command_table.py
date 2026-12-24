@@ -5,7 +5,9 @@
 import json
 import os
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
+def _data_dir():
+    from utils.paths import data_dir
+    return data_dir()
 
 
 def _read_json(path):
@@ -24,7 +26,7 @@ def build_command_table(bot_name="羽笙"):
     lines.append(f"===== {bot_name} 命令表 =====\n")
 
     # 词库插件
-    wc = _read_json(os.path.join(DATA_DIR, "wordlib_config.json"))
+    wc = _read_json(os.path.join(_data_dir(), "wordlib_config.json"))
     w_commands = wc.get("commands", {})
     if w_commands:
         lines.append("【词库插件】")
@@ -50,7 +52,7 @@ def build_command_table(bot_name="羽笙"):
         lines.append("")
 
     # 结婚插件
-    mc = _read_json(os.path.join(DATA_DIR, "marry_config.json"))
+    mc = _read_json(os.path.join(_data_dir(), "marry_config.json"))
     m_commands = mc.get("commands", {})
     if m_commands:
         lines.append("【结婚插件】")
@@ -73,7 +75,7 @@ def build_command_table(bot_name="羽笙"):
         lines.append("")
 
     # 伪人插件
-    pc = _read_json(os.path.join(DATA_DIR, "persona_config.json"))
+    pc = _read_json(os.path.join(_data_dir(), "persona_config.json"))
     p_commands = pc.get("commands", {})
     # 去重（alt 命令合并显示）
     seen = set()
@@ -122,7 +124,7 @@ def build_command_table(bot_name="羽笙"):
     lines.append("")
 
     # JM下载插件
-    jc = _read_json(os.path.join(DATA_DIR, "jm_downloader_config.json"))
+    jc = _read_json(os.path.join(_data_dir(), "jm_downloader_config.json"))
     j_commands = jc.get("commands", {})
     if j_commands:
         lines.append("【JM下载插件】")
@@ -140,7 +142,7 @@ def build_command_table(bot_name="羽笙"):
         lines.append("")
 
     # B站推送插件
-    hc = _read_json(os.path.join(DATA_DIR, "haruka_config.json"))
+    hc = _read_json(os.path.join(_data_dir(), "haruka_config.json"))
     h_commands = hc.get("commands", {})
     if h_commands:
         lines.append("【B站推送插件】")
