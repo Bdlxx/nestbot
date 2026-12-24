@@ -1992,6 +1992,51 @@ def _plugins_dir(b):
     return d
 
 
+def _plugin_info_data(pd, pkey, meta):
+    """插件详情页数据：元数据 + 模块说明(docstring) + 配置项分组概览（只读，绝不 import 插件）。"""
+    out = {'key': pkey, 'name_cn': (meta or {}).get('name_cn') or pkey,
+           'name_en': (meta or {}).get('name_en') or '',
+           'description': (meta or {}).get('description') or '',
+           'config_file': (meta or {}).get('config_file') or '',
+           'version': '', 'author': '', 'desc': '', 'doc': '',
+           'has_source': False, 'groups': [], 'field_count': 0}
+    src = _plugin_source_path(pd, meta)
+    if not src:
+        return out
+    out['has_source'] = True
+    try:
+        import ast as _ast
+        with open(src, encoding='utf-8') as f:
+            tree = _ast.parse(f.read())
+        out['doc'] = (_ast.get_docstring(tree) or '').strip()
+        kmap = {'__plugin_version__': 'version', '__plugin_author__': 'author',
+                '__plugin_desc__': 'desc', '__plugin_name_cn__': 'name_cn',
+                '__plugin_name_en__': 'name_en'}
+        for node in tree.body:
+            if isinstance(node, _ast.Assign) and isinstance(node.value, _ast.Constant) \
+                    and isinstance(node.value.value, str):
+                for t in node.targets:
+                    if isinstance(t, _ast.Name) and t.id in kmap and not out[kmap[t.id]]:
+                        out[kmap[t.id]] = node.value.value
+    except Exception:
+        pass
+    try:
+        decl, _dby, _errs = _read_declared_schema(src)
+        if decl:
+            import config_schema as _cs
+            fields, _e = _cs.normalize_schema(decl)
+            out['field_count'] = len(fields)
+            groups = {}
+            for _name, f in fields.items():
+                g = f.get('group') or '其他'
+                groups.setdefault(g, []).append(f.get('label') or _name)
+            out['groups'] = [{'name': g, 'labels': v, 'count': len(v)}
+                             for g, v in groups.items()]
+    except Exception:
+        pass
+    return out
+
+
 def _page_ctx(b, num, page):
     """页面片段需要的上下文；只取该页真正要用的东西（少一次请求就快一点）"""
     pd = _plugins_dir(b)
@@ -2069,6 +2114,15 @@ def _page_ctx(b, num, page):
         meta = _pt.get_plugin_meta(pkey, pd) if pkey else None
         ctx['plugin_key'] = pkey
         ctx['plugin_name'] = (meta or {}).get('name_cn') or pkey
+    if page == 'plugin_info':
+        pkey = request.args.get('plugin') or ''
+        ctx['plugin_key'] = pkey
+        try:
+            import utils.plugin_toggle as _pt2
+            _metas = dict(_pt2.get_available_plugins(pd))
+        except Exception:
+            _metas = {}
+        ctx['plugin_info'] = _plugin_info_data(pd, pkey, _metas.get(pkey) or {}) if pkey else None
     if page == 'portal':
         ctx['portal_accounts'] = _portal_accounts()
     if page == 'settings':

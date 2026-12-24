@@ -79,6 +79,7 @@ def config_page(ctx=None):
           <h3 id="cfgTitle" style="margin:0">插件配置</h3>
           <span class="el-tag muted" id="cfgSrc" style="font-weight:400">载入中…</span>
           <span class="badge" id="cfgCount" style="margin-left:auto;font-size:11px;padding:2px 10px;border-radius:10px;background:var(--bg-active);color:var(--color-primary)"></span>
+          <button type="button" class="btn btn-default mini" data-cfg-detail title="查看这个插件的说明、版本、作者和配置分组">📖 插件详情</button>
         </div>
         <div class="card-body">
           <div class="cf-tabs" style="margin-bottom:10px">

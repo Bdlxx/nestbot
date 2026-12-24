@@ -174,3 +174,11 @@
   transition:transform .15s ease;transform:rotate(90deg);opacity:.55}
 .cf-grp-h[aria-expanded="false"] .cf-grp-arrow{transform:rotate(0deg)}
 .cf-grp-b.is-collapsed{display:none}
+
+/* ===== 配置分组卡片化 + 真 Tab（2026-12-24，参考云崽锅巴的 Tab→卡片→字段） ===== */
+.cf-grp{background:var(--bg-card,#fff);border:1px solid var(--cf-line,var(--border-light,#e5e7eb));
+  border-radius:12px;padding:12px 18px 4px;margin:12px 0}
+.cf-grp > .cf-grp-h{font-size:13px}
+.cf-grp > .cf-grp-h .cf-grp-arrow{opacity:.7}
+.cf-grp-b{padding-bottom:6px}
+.cf-nav button[data-goto=""]{font-weight:600}

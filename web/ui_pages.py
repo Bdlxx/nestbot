@@ -919,8 +919,63 @@ def _portal(ctx):
       </div></div>"""
 
 
+
+def _plugin_info(ctx):
+    """插件详情页：元数据 + 模块说明 + 配置项分组概览（只读）。"""
+    info = ctx.get('plugin_info')
+    if not info or not info.get('key'):
+        return ('<div class="card"><div class="card-body">没有指定插件。'
+                '请从「插件配置」的插件菜单进入。</div></div>')
+    key = esc(info.get('key'))
+    name = esc(info.get('name_cn') or info.get('key'))
+    en = esc(info.get('name_en') or '')
+    desc = esc(info.get('desc') or info.get('description') or '')
+    doc = (info.get('doc') or '').strip()
+    groups = info.get('groups') or []
+    if groups:
+        gchips = ''.join(
+            f'<div class="chip-btn" title="{esc("、".join(str(x) for x in (g.get("labels") or [])))}">'
+            f'<span style="font-weight:600">{esc(g.get("name") or "其他")}</span>'
+            f'<span style="font-size:11px;color:var(--text-secondary)"> {g.get("count") or 0} 项</span></div>'
+            for g in groups)
+        ghtml = ('<div style="display:flex;flex-wrap:wrap;gap:8px">' + gchips + '</div>')
+    else:
+        ghtml = '<div class="empty-state" style="padding:12px">该插件没有声明配置项（可在「插件配置 → JSON 原文」里直接编辑）。</div>'
+    if doc:
+        dochtml = ('<pre style="white-space:pre-wrap;word-break:break-word;font:inherit;'
+                   'line-height:1.7;margin:0;color:var(--text-primary)">' + esc(doc) + '</pre>')
+    else:
+        dochtml = '<div class="empty-state" style="padding:12px">这个插件没有模块说明文档。</div>'
+    return f"""
+      <div class="card">
+        <div class="card-header" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <h3 style="margin:0">{icon_svg('plugin', 16)} {name}</h3>
+          <span class="el-tag muted" style="font-weight:400">{en or key}</span>
+          <span style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-primary" data-open="config" data-key="{key}">去配置</button>
+            <button class="btn btn-default" data-nav="config">返回插件配置</button>
+          </span>
+        </div>
+        <div class="card-body">
+          <p style="margin:0 0 10px">{desc or '（没有描述）'}</p>
+          <dl class="dash-dl">
+            <div><dt>插件标识</dt><dd>{key}</dd></div>
+            <div><dt>版本</dt><dd>{esc(info.get('version') or '-')}</dd></div>
+            <div><dt>作者</dt><dd>{esc(info.get('author') or '-')}</dd></div>
+            <div><dt>配置文件</dt><dd>{esc(info.get('config_file') or '-')}</dd></div>
+            <div><dt>配置项</dt><dd>{info.get('field_count') or 0} 项 · {len(groups)} 个分组</dd></div>
+          </dl>
+        </div>
+      </div>
+      <div class="card"><div class="card-header"><h3>{icon_svg('book-open', 16)} 插件说明（README）</h3></div>
+        <div class="card-body">{dochtml}</div></div>
+      <div class="card"><div class="card-header"><h3>{icon_svg('settings', 16)} 配置项分组</h3></div>
+        <div class="card-body">{ghtml}</div></div>"""
+
+
 PAGES = {
     'portal': (_portal, '账号总览', []),
+    'plugin_info': (_plugin_info, '插件详情', []),
     'dashboard': (_dashboard, '仪表盘', []),
     'manage': (_manage, '运行管理', []),
     'groups': (_groups, '群聊管理', []),

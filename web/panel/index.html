@@ -9,11 +9,11 @@
 <link rel="stylesheet" href="panel.css?v=60733601">
 
 <link rel="stylesheet" href="fonts/harmonyos.css?v=e79919f6">
-<link rel="stylesheet" href="cfg_form.css?v=938e3ce2">
+<link rel="stylesheet" href="cfg_form.css?v=8d3debfd">
 <link rel="stylesheet" href="lx.css?v=adde4b37">
 </head>
 <body>
-<script src="cfg_form.js?v=58acc1ee"></script>
+<script src="cfg_form.js?v=f2dac183"></script>
 <script src="panel.js?v=c9487374"></script>
 <script>
 /* ==========================================================================
@@ -74,7 +74,7 @@ function _bootAfterAuth() {
 PANEL.endpoints = {
   page: function (p) {
     var q = '';
-    if (p === 'config' && PANEL.key) q = '?plugin=' + encodeURIComponent(PANEL.key);
+    if ((p === 'config' || p === 'plugin_info') && PANEL.key) q = '?plugin=' + encodeURIComponent(PANEL.key);
     else if (p === 'group' && PANEL.key) q = '?group=' + encodeURIComponent(PANEL.key);
     return BASE + '/ui/page/' + p + q;
   },
@@ -114,7 +114,7 @@ PANEL.pluginIcons = {
 
 /* page 深链白名单：与后端 web/ui_pages.py 的 PAGES 保持一致（测试会校验）。
    只认这些 id，其它值一律回落到仪表盘。 */
-var DEEP_LINK_PAGES = ['portal', 'dashboard', 'manage', 'groups', 'group', 'config',
+var DEEP_LINK_PAGES = ['portal', 'plugin_info', 'dashboard', 'manage', 'groups', 'group', 'config',
                        'store', 'logs', 'napcat_logs', 'settings'];
 
 PANEL.nav = [
@@ -588,6 +588,11 @@ PANEL.hooks.mounted.store = function () {
 };
 
 
+
+document.addEventListener('click', function (e) {
+  const el = e.target && e.target.closest ? e.target.closest('[data-cfg-detail]') : null;
+  if (el) { e.preventDefault(); PANEL.openPage('plugin_info', PANEL.key); }
+});
 /* 账号总览（门户 dashboard）的快捷操作：作用于被点的那个账号，不是当前账号 */
 (function () {
   let busy = false;
