@@ -1464,7 +1464,10 @@ def _register_parse_token(target, url, title=""):
     if not url.startswith(("http://", "https://")):
         return ""
     try:
-        from video_parser_core.pending import put_url
+        try:
+            from .video_parser_core.pending import put_url
+        except ImportError:
+            from video_parser_core.pending import put_url
     except Exception as e:
         _plog("warn", f"登记解析按钮失败（video_parser_core 不可用？）：{e}")
         return ""
