@@ -44,7 +44,7 @@
 
 - **停止**：在启动窗口按 `Ctrl+C`，机器人 + 面板一起停。
 - **再次启动**：再双击 `start.bat`（账号、密码、配置都已经保存）。
-- 常用参数（可在 cmd 里给 start.bat 传）：
+- 常用参数（可在 cmd 里给 start.bat 传；**PowerShell 里要写 `\.\start.bat`**，`--password` 后面要跟新密码）：
   - `--port 8081`：面板换端口
   - `--password xxx`：重设面板密码
   - `--root <目录>`：数据根目录（默认仓库根）
