@@ -328,16 +328,18 @@ class ListCardTest(_Base):
         self.assertNotIn("💿", content)
         self.assertNotIn("🎧", content)
         self.assertNotIn("music.163.com", content)
-        # 每首歌下面两个蓝色指令文字：序号N / 语音N（urlencode 的 cmd-input）
+        # 每首歌下面三个蓝色指令文字：序号N / 语音N / 下载N（urlencode 的 cmd-input）
         pairs = re.findall(r'<qqbot-cmd-input text="([^"]+)" show="([^"]+)" reference="false" />', content)
-        self.assertEqual(20, len(pairs))
+        self.assertEqual(30, len(pairs))
         self.assertEqual("点歌选 1", unquote(pairs[0][0]))
         self.assertEqual("就这首", unquote(pairs[0][1]))
         self.assertEqual("点歌语音 1", unquote(pairs[1][0]))
         self.assertEqual("语音", unquote(pairs[1][1]))
-        self.assertEqual("点歌选 10", unquote(pairs[18][0]))
-        self.assertEqual("语音", unquote(pairs[19][1]))
-        self.assertEqual(["就这首", "语音"] * 10, [unquote(p[1]) for p in pairs])
+        self.assertEqual("点歌下载 1", unquote(pairs[2][0]))
+        self.assertEqual("下载", unquote(pairs[2][1]))
+        self.assertEqual("点歌选 10", unquote(pairs[27][0]))
+        self.assertEqual("下载", unquote(pairs[29][1]))
+        self.assertEqual(["就这首", "语音", "下载"] * 10, [unquote(p[1]) for p in pairs])
         self.assertIn("%20", pairs[0][0])           # 空格 urlencode
 
     def test_official_only_single_voice_link(self):
@@ -383,7 +385,7 @@ class ListCardTest(_Base):
         self._search()
         content = self.sent[0][0]["data"]["content"]
         self.assertNotIn("04. ", content)
-        self.assertEqual(6, content.count("qqbot-cmd-input"))   # 3 首 × 2
+        self.assertEqual(9, content.count("qqbot-cmd-input"))   # 3 首 × 3
 
     def test_text_list_shows_shunhao_and_yuyin(self):
         mp._use_card = lambda event: False
@@ -392,8 +394,8 @@ class ListCardTest(_Base):
         msg = self.sent[0]
         self.assertIsInstance(msg, str)
         self.assertIn("01. 晴天 - 歌手1", msg)
-        self.assertIn("    序号1 | 语音1", msg)
-        self.assertIn("    序号10 | 语音10", msg)
+        self.assertIn("    序号1 | 语音1 | 下载1", msg)
+        self.assertIn("    序号10 | 语音10 | 下载10", msg)
         self.assertIn("发送「序号1」", msg)
         self.assertNotIn("qqbot-cmd-input", msg)
 
@@ -604,6 +606,92 @@ class SchemaTest(unittest.TestCase):
 
     def test_voice_prefix_default(self):
         self.assertEqual("点歌语音", mp.DEFAULT_CONFIG["commands"]["voice_prefix"])
+
+
+class DownloadTest(_Base):
+    def test_download_button_in_markdown(self):
+        from urllib.parse import unquote
+        self._search()
+        content = self.sent[0][0]["data"]["content"]
+        pairs = re.findall(r'<qqbot-cmd-input text="([^"]+)" show="([^"]+)" reference="false" />', content)
+        self.assertEqual("点歌下载 1", unquote(pairs[2][0]))
+        self.assertEqual("下载", unquote(pairs[2][1]))
+        self.assertEqual("点歌下载 10", unquote(pairs[29][0]))
+        self.assertEqual("下载", unquote(pairs[29][1]))
+
+    def test_download_prefix_and_plain_commands(self):
+        sess = self._search()
+        token = sess["token"]
+        got = []
+        with mock.patch.object(mp, "_start_download",
+                               side_effect=lambda e, t, i: got.append((t, i)) or True):
+            self.assertTrue(mp.handle(_ev("点歌下载 1")))
+            self.assertTrue(mp.handle(_ev("下载 3")))
+            self.assertTrue(mp.handle(_ev("@依星 点歌下载 abcdef 4", segs=[
+                {"type": "text", "data": {"text": " 点歌下载 abcdef 4"}}])))
+            self.assertFalse(mp.handle(_ev("下载 1", group="80000")))
+        self.assertEqual([(token, 1), (token, 3), ("abcdef", 4)], got)
+
+    def test_do_download_sends_audio_and_keeps_session(self):
+        sess = self._search()
+        token = sess["token"]
+        got = []
+        with mock.patch.object(mp, "_send_audio_file",
+                               side_effect=lambda e, d: got.append(d.get("title")) or True):
+            mp._do_download(_ev("点歌下载 %s 2" % token), token, 2)
+        self.assertEqual(["晴天"], got)
+        self.assertIn(token, mp._SESSIONS)      # 下载不消费 session
+
+    def test_do_download_fail_message(self):
+        sess = self._search()
+        token = sess["token"]
+        self.sent.clear()
+        with mock.patch.object(mp, "_send_audio_file", return_value=False):
+            mp._do_download(_ev("点歌下载 %s 1" % token), token, 1)
+        self.assertEqual([mp._m("download_fail")], self.sent)
+
+    def test_send_audio_file_writes_share_dir_and_file_segment(self):
+        import shutil
+        tmp = os.path.join(mp.TMP_DIR, "dl_test_share")
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp, exist_ok=True)
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+
+        class Resp:
+            status_code = 200
+            headers = {"Content-Type": "audio/mpeg"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def iter_content(self, n):
+                yield b"ID3" + b"x" * 64
+
+        with mock.patch.object(mp, "_audio_share_target",
+                               return_value=(tmp, "/app/cache/images/music_dl")), \
+             mock.patch.object(mp.requests, "get", return_value=Resp()):
+            ok = mp._send_audio_file(_ev("x"), {"url": "http://m/1.mp3",
+                                                "title": "晴天", "author": "歌手"})
+        self.assertTrue(ok)
+        segs = self.sent[-1]
+        self.assertEqual("file", segs[0]["type"])
+        sep = "\\" if os.name == "nt" else "/"
+        self.assertEqual("/app/cache/images/music_dl" + sep + "晴天 - 歌手.mp3", segs[0]["data"]["file"])
+        self.assertTrue(os.path.exists(os.path.join(tmp, "晴天 - 歌手.mp3")))
+
+    def test_send_audio_file_no_target(self):
+        with mock.patch.object(mp, "_audio_share_target", return_value=None):
+            self.assertFalse(mp._send_audio_file(_ev("x"), {"url": "http://m/1.mp3"}))
+
+    def test_safe_file_stem_and_ext(self):
+        self.assertEqual("晴天 - 歌手", mp._safe_file_stem("晴天 - 歌手"))
+        self.assertNotIn("/", mp._safe_file_stem("a/b:c"))
+        self.assertEqual(".flac", mp._audio_ext("http://x/a.FLAC", ""))
+        self.assertEqual(".m4a", mp._audio_ext("http://x/a", "audio/mp4"))
+        self.assertEqual(".mp3", mp._audio_ext("http://x/a", ""))
 
 
 if __name__ == "__main__":
