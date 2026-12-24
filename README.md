@@ -33,6 +33,7 @@ bash <(curl -s https://raw.githubusercontent.com/Bdlxx/nestbot/master/install.sh
 
 Windows 用户不需要敲命令：装好 **Python 3.12** 和 **NapCat** 后，**双击根目录的 `start.bat`**。
 首次运行会向导式询问机器人 QQ / 主人 QQ / NapCat 地址，自动生成面板密钥与密码，然后同时启动机器人和网页面板并打开浏览器。
+NapCat 用本仓库 Release 里的 [Windows 自包含包](https://github.com/Bdlxx/nestbot/releases/tag/napcat-4.18.38-windows)（官仓已停更，下载不到了）。
 详见 **[docs/WINDOWS.md](docs/WINDOWS.md)**。
 
 ---

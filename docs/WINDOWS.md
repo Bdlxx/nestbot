@@ -13,6 +13,17 @@
    - `access_token`（如果有）
 3. **本仓库**：`git clone` 或下载 zip 解压到任意目录（路径不要带空格更好）。
 
+## NapCat 下载（本仓库 Release）
+
+上游 NapCatQQ 仓库已停更清仓、官方 release 下不到了。本仓库 Release 放了一份实测可用的 Windows 自包含包（免装 QQ）：
+
+- Release 页：<https://github.com/Bdlxx/nestbot/releases/tag/napcat-4.18.38-windows>
+- 资产：`NapCat-4.18.38-Windows.zip`（约 118 MB）
+- sha256：`8cfef940043783afcadd9305307b7a4c0cdc29f840f6fb26e81c40b54a203f46`
+
+解压后按里面的 `使用说明.txt` 做：双击 `napcat.bat` → 手机 QQ 扫码登录 → 在 `napcat\config` 里放 `onebot11_<你的QQ>.json`
+（包里有 `onebot11.示例.json` 模板，改里面的 token）→ 重启 napcat → 再回来看下面「二、双击启动」。
+
 ## 二、双击启动
 
 双击仓库根目录的 **`start.bat`**。首次运行它会：
