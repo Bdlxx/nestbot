@@ -280,7 +280,7 @@ class DirectWorkerNoVideoTest(unittest.TestCase):
         pkg = types.ModuleType("plugins")
         pkg.__path__ = []
         try:
-            with mock.patch.dict(sys.modules, {"plugins": pkg, "plugins.parser_bridge": fake}):
+            with mock.patch.dict(sys.modules, {"plugins": pkg, "plugins.parser_bridge": fake}), mock.patch.object(vp, "_pb", fake):
                 vp._direct_parse_worker({"group_id": 123}, "tok12345", "https://t.bilibili.com/1284866956594249782")
         finally:
             vp._fallback_to_parse = orig
@@ -307,7 +307,7 @@ class DirectWorkerNoVideoTest(unittest.TestCase):
         pkg = types.ModuleType("plugins")
         pkg.__path__ = []
         try:
-            with mock.patch.dict(sys.modules, {"plugins": pkg, "plugins.parser_bridge": fake}):
+            with mock.patch.dict(sys.modules, {"plugins": pkg, "plugins.parser_bridge": fake}), mock.patch.object(vp, "_pb", fake):
                 vp._direct_parse_worker({"group_id": 123}, "tok12345", "https://t.bilibili.com/1284528102993559558")
         finally:
             vp._fallback_to_parse = orig
@@ -325,7 +325,7 @@ class DirectWorkerNoVideoTest(unittest.TestCase):
         pkg = types.ModuleType("plugins")
         pkg.__path__ = []
         try:
-            with mock.patch.dict(sys.modules, {"plugins": pkg, "plugins.parser_bridge": fake}):
+            with mock.patch.dict(sys.modules, {"plugins": pkg, "plugins.parser_bridge": fake}), mock.patch.object(vp, "_pb", fake):
                 vp._direct_parse_worker({"group_id": 123}, "tok12345", "https://t.bilibili.com/1284866956594249782")
         finally:
             vp._fallback_to_parse = orig
