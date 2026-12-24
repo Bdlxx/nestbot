@@ -113,6 +113,7 @@ PANEL.pluginIcons = {
 };
 
 PANEL.nav = [
+  { id: 'portal', icon: '🗂️', label: '账号总览', group: '概览' },
   { id: 'dashboard', icon: '📊', label: '仪表盘', group: '概览' },
   { id: 'manage', icon: '🛠️', label: '运行管理', group: '管理' },
   { id: 'config', icon: NAV_ICON_PLUGINS, label: '插件配置', group: '管理', sub: true },
@@ -206,6 +207,7 @@ PANEL.hooks = {
     config: function (sub) { renderPluginList(sub); },
   },
   mounted: {
+    portal: function () { PANEL.startPoll(function () { PANEL.refreshCurrentPage(); }, 20000); },
     dashboard: function () { PANEL.startPoll(PANEL.refreshStatusParts, 10000); },
     manage: function () { PANEL.startPoll(PANEL.refreshStatusParts, 10000); },
     groups: function () { PANEL.readGroupsState('groupsState'); },
@@ -573,6 +575,37 @@ PANEL.hooks.mounted.store = function () {
     });
   }
 };
+
+
+/* 账号总览（门户 dashboard）的快捷操作：作用于被点的那个账号，不是当前账号 */
+(function () {
+  let busy = false;
+  document.addEventListener('click', function (e) {
+    const el = e.target && e.target.closest ? e.target.closest('[data-portal-act]') : null;
+    if (!el) return;
+    e.preventDefault();
+    if (busy) return;
+    const act = el.getAttribute('data-portal-act');
+    const qq = el.getAttribute('data-portal-qq');
+    const label = el.getAttribute('data-portal-label') || act;
+    if (act === 'stop' && !window.confirm('确定停止 ' + label + ' 吗？')) return;
+    busy = true;
+    const old = el.textContent;
+    el.disabled = true; el.textContent = '处理中…';
+    post('/api/bot/' + encodeURIComponent(qq) + '/' + act, {})
+      .then(function (d) {
+        if (d && d.success) {
+          PANEL.toast((label || act) + ' 完成', 'success');
+          setTimeout(function () { PANEL.refreshCurrentPage(); }, 800);
+        } else {
+          PANEL.toast('失败：' + ((d && (d.message || d.error)) || '未知错误'), 'error');
+          el.disabled = false; el.textContent = old;
+        }
+      })
+      .catch(function () { PANEL.toast('请求失败', 'error'); el.disabled = false; el.textContent = old; })
+      .then(function () { busy = false; });
+  });
+})();
 
 PANEL.start();
 </script>

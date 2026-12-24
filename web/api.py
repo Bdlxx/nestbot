@@ -1951,6 +1951,35 @@ def _official_group_ids(b):
     return ids
 
 
+def _portal_accounts():
+    """账号总览（门户 dashboard）的数据：当前会话可见的所有账号 + 运行态（多账号控制口优先）。"""
+    ma, mpid = _multi_state()
+    out = []
+    for n, b in BOTS.items():
+        if _is_retired(b):
+            continue
+        if not _session_allows_bot(n):
+            continue
+        running, pid, uptime = _bot_proc(b)
+        mode = _mode(b)
+        qq = str(b.get('qq') or n)
+        a = (ma or {}).get(qq) or {}
+        st = str(a.get('state') or ('running' if running else 'stopped'))
+        out.append({
+            'num': n, 'qq': qq, 'name': b.get('name') or qq,
+            'mode': mode, 'mode_label': MODE_LABELS.get(mode, mode),
+            'platform': b.get('platform') or 'onebot_v11',
+            'running': running, 'state': st,
+            'transport': a.get('transport') or mode,
+            'plugins': list(a.get('plugins') or []),
+            'broken': len(a.get('broken') or {}),
+            'error': a.get('error') or '',
+            'uptime': uptime, 'pid': pid,
+        })
+    out.sort(key=lambda x: (0, int(x['qq'])) if str(x['qq']).isdigit() else (1, str(x['qq'])))
+    return out
+
+
 def _page_ctx(b, num, page):
     """页面片段需要的上下文；只取该页真正要用的东西（少一次请求就快一点）"""
     pd = os.path.join(b['dir'], 'plugins')
@@ -2028,6 +2057,8 @@ def _page_ctx(b, num, page):
         meta = _pt.get_plugin_meta(pkey, pd) if pkey else None
         ctx['plugin_key'] = pkey
         ctx['plugin_name'] = (meta or {}).get('name_cn') or pkey
+    if page == 'portal':
+        ctx['portal_accounts'] = _portal_accounts()
     if page == 'settings':
         st = instance_settings(b)
         ctx['master_qq'] = st['master']

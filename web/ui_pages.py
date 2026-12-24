@@ -846,7 +846,71 @@ def _store(ctx):
       </div>""")
 
 
+_PORTAL_STATE_TXT = {'running': '运行中', 'stopped': '已停止', 'starting': '启动中',
+                      'stopping': '停止中', 'error': '运行出错'}
+
+
+def _portal(ctx):
+    """账号总览（门户 dashboard 聚合）：一页看齐所有账号状态 + 常用操作。"""
+    accts = ctx.get('portal_accounts') or []
+    total = len(accts)
+    running = sum(1 for a in accts if a.get('running'))
+    if not accts:
+        return ('<div class="card"><div class="card-body">'
+                '没有可见的账号（会话白名单里没有实例）。</div></div>')
+    cards = []
+    for a in accts:
+        qq = str(a.get('qq') or a.get('num') or '')
+        num = str(a.get('num') or qq)
+        name = esc(a.get('name') or qq)
+        st = str(a.get('state') or ('running' if a.get('running') else 'stopped'))
+        run = bool(a.get('running'))
+        tag = 'success' if run else ('danger' if st == 'error' else 'muted')
+        state_txt = _PORTAL_STATE_TXT.get(st, st or '未知')
+        mode = a.get('mode') or 'napcat'
+        mode_label = a.get('mode_label') or mode
+        plugins = a.get('plugins') or []
+        err = a.get('error') or ''
+        err_html = (f'<div class="k-meta" style="color:var(--color-danger)">{esc(err)}</div>'
+                    if err else '')
+        btns = []
+        if not run:
+            btns.append(f'<button class="btn btn-primary" data-portal-act="start" data-portal-qq="{esc(qq)}" '
+                        f'data-portal-label="启动「{name}」">▶ 启动</button>')
+        if run:
+            btns.append(f'<button class="btn btn-default" data-portal-act="restart" data-portal-qq="{esc(qq)}" '
+                        f'data-portal-label="重启「{name}」">🔄 重启</button>')
+            btns.append(f'<button class="btn btn-default" data-portal-act="stop" data-portal-qq="{esc(qq)}" '
+                        f'data-portal-label="停止「{name}」">⏹ 停止</button>')
+        btns.append(f'<a class="btn btn-default" href="/panel/?bot={esc(num)}">进入该账号 →</a>')
+        cards.append(f"""
+        <section class="dash-kpi" data-portal-card="{esc(num)}">
+          <div class="k-top">{icon_svg('bot', 14)} {name}
+            <span class="el-tag {tag}" style="margin-left:auto">{state_txt}</span></div>
+          <div class="k-val">{state_txt}</div>
+          <div class="k-meta">QQ {esc(qq)} · {esc(mode_label)} · 插件 {len(plugins)} 个</div>
+          <div class="k-meta">已运行 {fmt_uptime(a.get('uptime'))}</div>
+          {err_html}
+          <div class="k-foot" style="margin-top:auto">{''.join(btns)}</div>
+        </section>""")
+    return f"""
+      <div class="dash-kpis" style="margin-bottom:14px">
+        <section class="dash-kpi">
+          <div class="k-top">{icon_svg('dashboard', 14)} 账号总览</div>
+          <div class="k-val">{total}<span class="k-sub"> 个账号</span></div>
+          <div class="k-meta">运行中 {running} · 已停止/异常 {total - running}</div>
+          <div class="k-foot"><button class="btn btn-default" data-refresh>🔄 刷新</button></div>
+        </section>
+      </div>
+      <div class="dash-kpis">{''.join(cards)}</div>
+      <div class="card"><div class="card-body" style="font-size:12px;color:var(--text-secondary)">
+        在这里可以一次看到全部账号的状态并直接启动/停止/重启；点「进入该账号 →」后使用该账号的
+        仪表盘 / 运行管理 / 插件配置 / 群聊管理 / 日志等页面。
+      </div></div>"""
+
+
 PAGES = {
+    'portal': (_portal, '账号总览', []),
     'dashboard': (_dashboard, '仪表盘', []),
     'manage': (_manage, '运行管理', []),
     'groups': (_groups, '群聊管理', []),
