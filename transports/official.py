@@ -133,7 +133,8 @@ def main(instance_dir: Optional[str] = None) -> None:
         raise SystemExit(0)
 
     try:
-        signal.signal(signal.SIGUSR1, _reload)
+        if hasattr(signal, "SIGUSR1"):
+            signal.signal(signal.SIGUSR1, _reload)
         signal.signal(signal.SIGTERM, _term)
         signal.signal(signal.SIGINT, _term)
     except Exception:

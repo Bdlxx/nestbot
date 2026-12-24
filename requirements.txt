@@ -16,3 +16,7 @@ nonebot-adapter-onebot==2.4.6
 websocket-client>=1.6
 requests>=2.28
 flask>=2.2
+
+# ---- 纯 Python / 跨平台依赖（Windows 必须有 tzdata 才能 ZoneInfo("Asia/Shanghai")；Pillow 画状态卡）----
+Pillow>=10
+tzdata>=2024.1

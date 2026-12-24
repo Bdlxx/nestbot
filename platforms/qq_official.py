@@ -960,6 +960,9 @@ class ControlServer:
         self._stop = threading.Event()
 
     def start(self) -> None:
+        if not hasattr(socket, "AF_UNIX"):
+            self._log("本平台不支持 AF_UNIX（Windows），调试通道禁用（不影响收发消息）")
+            return
         try:
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
             try:
@@ -3155,7 +3158,8 @@ def main(instance_dir: Optional[str] = None) -> None:
         raise SystemExit(0)
 
     try:
-        signal.signal(signal.SIGUSR1, _reload)
+        if hasattr(signal, "SIGUSR1"):
+            signal.signal(signal.SIGUSR1, _reload)
         signal.signal(signal.SIGTERM, _term)
         signal.signal(signal.SIGINT, _term)
     except Exception:

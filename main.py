@@ -223,11 +223,14 @@ def _reload_plugins_config(signum, frame):
     print(f"[配置重载] 已刷新插件配置: {reloaded}")
 
 
-try:
-    _signal.signal(_signal.SIGUSR1, _reload_plugins_config)
-    print("[配置重载] SIGUSR1 处理器已注册（Web 保存配置后自动生效）")
-except Exception as e:
-    print(f"[配置重载] 注册失败: {e}")
+if hasattr(_signal, "SIGUSR1"):
+    try:
+        _signal.signal(_signal.SIGUSR1, _reload_plugins_config)
+        print("[配置重载] SIGUSR1 处理器已注册（Web 保存配置后自动生效）")
+    except Exception as e:
+        print(f"[配置重载] 注册失败: {e}")
+else:
+    print("[配置重载] 本平台无 SIGUSR1（Windows）：多账号模式用 accountctl reload")
 
 
 def handle_event(event):
