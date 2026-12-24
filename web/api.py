@@ -317,6 +317,40 @@ def discover_instances() -> dict:
                 'app_id': env.get('INST_APP_ID', '') or _instance_app_id(project_dir),
             }
 
+    # 2.5 单进程多账号新布局：<root>/accounts/<QQ>/config.json
+    _acc_root = os.path.join(INSTANCES_ROOT, 'accounts')
+    try:
+        _acc_names = sorted(os.listdir(_acc_root))
+    except OSError:
+        _acc_names = []
+    for _qq in _acc_names:
+        _d = os.path.join(_acc_root, _qq)
+        if not os.path.isfile(os.path.join(_d, 'config.json')) or _d in seen_dirs:
+            continue
+        try:
+            _cfg = read_json(os.path.join(_d, 'config.json')) or {}
+        except Exception:
+            continue
+        if _cfg.get('RETIRED'):
+            continue
+        _tr = _cfg.get('TRANSPORTS') or []
+        _dual = isinstance(_tr, (list, tuple)) and 'official' in [str(x) for x in _tr]
+        _platform = 'qq_official' if str(_cfg.get('PLATFORM') or '') == 'qq_official' else 'onebot_v11'
+        seen_dirs.add(_d)
+        result[_qq] = {
+            'name': str(_cfg.get('BOT_NAME') or f"Bot_{_qq}"),
+            'screen': f"bot_{_qq}",
+            'dir': _d,
+            'qq': str(_cfg.get('BOT_QQ') or _qq),
+            'master': _read_master_qq(_d),
+            'napcat_port': _parse_napcat_port(str(_cfg.get('NAPCAT_HTTP') or '')),
+            'container': f"napcat_{_qq}",
+            'napcat_webui': str(_cfg.get('NAPCAT_WEBUI') or ''),
+            'platform': _platform,
+            'mode': 'dual' if _dual else ('official' if _platform == 'qq_official' else 'napcat'),
+            'app_id': str(_cfg.get('QQ_APP_ID') or ''),
+        }
+
     # 3. install.sh 项目目录规范（新布局 instances/<QQ> + 旧布局 /root/mybot_<QQ>）
     import glob
     dirs = sorted(glob.glob(os.path.join(INSTANCES_ROOT, '*'))) + sorted(glob.glob(f"{INST_PROJECT_PREFIX}*"))
@@ -477,6 +511,45 @@ def _unit_exists(unit):
         return False
 
 
+def _acct_ctl_path():
+    return os.path.join(_BASE_DIR, "data", "account_ctl.sock")
+
+
+def _acct_ctl(req, timeout=8):
+    """多账号（mybot-all）控制口：成功 → dict；连不上 → None。"""
+    import json as _json, socket as _socket
+    path = _acct_ctl_path()
+    try:
+        if hasattr(_socket, "AF_UNIX"):
+            s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+            s.settimeout(timeout)
+            s.connect(path)
+        else:
+            s = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+            s.settimeout(timeout)
+            with open(path + ".port", encoding="utf-8") as pf:
+                s.connect(("127.0.0.1", int(pf.read().strip())))
+        s.sendall((_json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
+        buf = b""
+        while b"\n" not in buf:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+        s.close()
+        return _json.loads(buf.decode("utf-8").strip() or "{}")
+    except Exception:
+        return None
+
+
+def _multi_state():
+    """多账号模式：控制口能 list 时返回 ({qq: status}, 主进程 pid)，否则 (None, '')。"""
+    r = _acct_ctl({"cmd": "list"})
+    if not r or not r.get("ok"):
+        return None, ''
+    return {str(a.get("qq")): a for a in (r.get("accounts") or [])}, str(r.get("pid") or '')
+
+
 def _parse_ps_line(line: str, qq: str):
     """从 `ps -eo pid,etimes,args` 的一行里认出 bot 主进程，返回 (pid, etimes) 或 None。
 
@@ -506,6 +579,15 @@ def _bot_proc(b):
     返回 (running, pid, uptime)。基于进程表而非 screen 会话：
     screen 窗口挂着不代表 bot 进程存活（进程退出/崩溃时 screen 仍在）。"""
     qq = str(b.get('qq') or '')
+    _ma, _mpid = _multi_state()
+    if _ma is not None and qq in _ma:
+        a = _ma.get(qq) or {}
+        running = a.get('state') == 'running'
+        try:
+            uptime = int(max(0, time.time() - float(a.get('started_at') or 0))) if running else 0
+        except Exception:
+            uptime = 0
+        return running, (_mpid if running else ''), uptime
     try:
         r = subprocess.run(["ps", "-eo", "pid,etimes,args"],
                            capture_output=True, text=True, timeout=5)
@@ -1537,6 +1619,18 @@ def bot_action(n, action):
         return jsonify({'success': False,
                         'message': f"{b['name']} 已合并停用（RETIRED），不能启动；"
                                    "回退请用该实例的 main_legacy.py"})
+    # 多账号模式（mybot-all）：账号级 start/stop/restart 走控制口
+    _ma, _ = _multi_state()
+    if _ma is not None and str(b.get('qq')) in _ma:
+        r = _acct_ctl({"cmd": action, "qq": str(b.get('qq'))})
+        if not r or not r.get("ok"):
+            return jsonify({'success': False,
+                            'message': f"{b['name']} {action} 失败: {(r or {}).get('error') or '控制口无响应'}"})
+        time.sleep(1.0)
+        running, _, _ = _bot_proc(b)
+        if action in ('start', 'restart') and not running:
+            return jsonify({'success': False, 'message': f"{b['name']} {action} 失败: 控制口未拉起"})
+        return jsonify({'success': True, 'message': f"{b['name']} {action} 完成（多账号）"})
     # 若该实例已交给 systemd 托管（mybot-bot-<QQ>.service），必须用 systemctl 操作：
     # 否则 screen 方式会再起一个重复实例（同一账号双开，消息会重复回复）
     unit = _systemd_unit_for(b)
@@ -1720,6 +1814,11 @@ def get_plugins(num):
 
 def _notify_bot_reload(qq):
     """Web 保存配置后，通知运行中的 bot 进程（SIGUSR1）立即重载配置"""
+    _ma, _ = _multi_state()
+    if _ma is not None and str(qq) in _ma:
+        r = _acct_ctl({"cmd": "reload", "qq": str(qq)})
+        print(f"[API] 多账号 reload {qq}: {(r or {}).get('ok')}")
+        return
     try:
         r = subprocess.run(["ps", "-eo", "pid,etimes,args"],
                            capture_output=True, text=True, timeout=5)
