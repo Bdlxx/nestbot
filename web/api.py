@@ -1999,11 +1999,24 @@ def _plugin_info_data(pd, pkey, meta):
            'description': (meta or {}).get('description') or '',
            'config_file': (meta or {}).get('config_file') or '',
            'version': '', 'author': '', 'desc': '', 'doc': '',
-           'has_source': False, 'groups': [], 'field_count': 0}
+           'has_source': False, 'groups': [], 'field_count': 0,
+           'readme': '', 'readme_path': ''}
     src = _plugin_source_path(pd, meta)
     if not src:
         return out
     out['has_source'] = True
+    try:
+        _en = out.get('name_en') or pkey
+        for _cand in (os.path.join(pd, 'docs', 'plugins', _en + '.md'),
+                      os.path.join(pd, _en + '.md'),
+                      os.path.join(pd, _en + '.README.md')):
+            if os.path.isfile(_cand):
+                with open(_cand, encoding='utf-8') as _f:
+                    out['readme'] = _f.read().strip()
+                out['readme_path'] = _cand
+                break
+    except Exception:
+        pass
     try:
         import ast as _ast
         with open(src, encoding='utf-8') as f:

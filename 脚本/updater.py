@@ -159,22 +159,28 @@ def is_multi_accounts(root):
 
 
 def _deploy_plugins_shared(src_plugin, root, dry=False):
-    """多账号模式：插件只有一份共享 root/plugins/（只更新本来就有的文件；不做 BOT_NAME 模板替换）。"""
+    """多账号模式：插件只有一份共享 root/plugins/（只更新本来就有的 .py；README 文档可新建）。
+
+    docs/plugins/*.md 与 README.md 是「插件详情」页的 README 来源，会一起同步过去。
+    """
     shared = os.path.join(root, "plugins")
     changed = []
     for cur, dirs, files in os.walk(src_plugin):
         dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "data")]
         for f in files:
-            if f.endswith((".pyc", ".md")) or f == ".gitignore":
-                continue
             sp = os.path.join(cur, f)
-            rel = os.path.relpath(sp, src_plugin)
+            rel = os.path.relpath(sp, src_plugin).replace("\\", "/")
+            if f.endswith(".pyc") or f == ".gitignore":
+                continue
+            is_doc = (rel == "README.md" or rel.startswith("docs/plugins/"))
+            if f.endswith(".md") and not is_doc:
+                continue
             dp = os.path.join(shared, rel)
-            if not os.path.isfile(dp):
+            if not is_doc and not os.path.isfile(dp):
                 continue
             if _same(sp, dp):
                 continue
-            changed.append("plugins/" + rel.replace("\\", "/"))
+            changed.append("plugins/" + rel)
             if not dry:
                 _copy(sp, dp)
     return sorted(changed)

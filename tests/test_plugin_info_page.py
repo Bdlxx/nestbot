@@ -66,6 +66,24 @@ class PluginInfoDataTest(unittest.TestCase):
         # 只读解析，不执行插件代码（没有 __plugin_* 副作用）
 
 
+    def test_prefers_readme_file_and_renders_markdown(self):
+        import web.api as api
+        with tempfile.TemporaryDirectory(prefix="pinfo-rd-") as td:
+            with open(os.path.join(td, "demoplug.py"), "w", encoding="utf-8") as f:
+                f.write('"""fallback docstring"""\n')
+            os.makedirs(os.path.join(td, "docs", "plugins"))
+            with open(os.path.join(td, "docs", "plugins", "demoplug.md"), "w", encoding="utf-8") as f:
+                f.write("# 演示 README\n\n- 第一条\n- 第二条\n")
+            info = api._plugin_info_data(td, "demo", {"name_en": "demoplug"})
+        self.assertIn("演示 README", info["readme"])
+        self.assertIn("第一条", info["readme"])
+        import ui_pages
+        h = ui_pages.render_page("plugin_info", {"plugin_info": info})["html"]
+        self.assertIn("演示 README", h)
+        self.assertIn("<li>第一条</li>", h)
+        self.assertIn("<h2", h)          # markdown 渲染成标题
+
+
 if __name__ == "__main__":
     unittest.main()
 

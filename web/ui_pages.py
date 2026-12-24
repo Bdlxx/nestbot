@@ -920,6 +920,77 @@ def _portal(ctx):
 
 
 
+def _md_inline(s):
+    import re as _re
+    s = _re.sub(r'`([^`]+)`', r'<code>\1</code>', s)
+    s = _re.sub(r'\*\*([^*]+)\*\*', r'<strong>\1</strong>', s)
+    s = _re.sub(r'\[([^\]]+)\]\((https?://[^)\s]+)\)',
+                r'<a href="\2" target="_blank" rel="noopener">\1</a>', s)
+    return s
+
+
+def _md_light(text):
+    """极简 Markdown → HTML（标题 / 列表 / 代码块 / 引用 / 加粗 / 行内代码 / 链接）。
+    先 html.escape 再替换，安全。给插件 README 用。"""
+    import html as _h
+    import re as _re
+    s0 = _h.escape((text or '').strip())
+    out = []
+    in_code = False
+    in_list = False
+
+    def close_list():
+        nonlocal in_list
+        if in_list:
+            out.append('</ul>')
+            in_list = False
+
+    for raw in s0.splitlines():
+        line = raw.rstrip()
+        st = line.strip()
+        if st.startswith('```'):
+            if in_code:
+                out.append('</code></pre>')
+                in_code = False
+            else:
+                close_list()
+                out.append('<pre style="background:var(--bg-input);padding:10px;border-radius:8px;overflow:auto"><code>')
+                in_code = True
+            continue
+        if in_code:
+            out.append(line)
+            continue
+        if not st:
+            close_list()
+            continue
+        m = _re.match(r'^(#{1,4})\s+(.+)$', st)
+        if m:
+            close_list()
+            lvl = min(len(m.group(1)) + 1, 5)
+            out.append(f'<h{lvl} style="margin:16px 0 8px">{_md_inline(m.group(2))}</h{lvl}>')
+            continue
+        m = _re.match(r'^[-*]\s+(.+)$', st)
+        if m:
+            if not in_list:
+                out.append('<ul style="margin:6px 0;padding-left:22px">')
+                in_list = True
+            out.append('<li>' + _md_inline(m.group(1)) + '</li>')
+            continue
+        m = _re.match(r'^&gt;\s?(.*)$', st)
+        if m:
+            close_list()
+            out.append('<div style="border-left:3px solid var(--border-color);padding:2px 10px;'
+                       'color:var(--text-secondary)">' + _md_inline(m.group(1)) + '</div>')
+            continue
+        close_list()
+        out.append('<p style="margin:6px 0;line-height:1.7">' + _md_inline(st) + '</p>')
+    if in_list:
+        out.append('</ul>')
+    if in_code:
+        out.append('</code></pre>')
+    return '\n'.join(out)
+
+
 def _plugin_info(ctx):
     """插件详情页：元数据 + 模块说明 + 配置项分组概览（只读）。"""
     info = ctx.get('plugin_info')
@@ -930,6 +1001,7 @@ def _plugin_info(ctx):
     name = esc(info.get('name_cn') or info.get('key'))
     en = esc(info.get('name_en') or '')
     desc = esc(info.get('desc') or info.get('description') or '')
+    readme = (info.get('readme') or '').strip()
     doc = (info.get('doc') or '').strip()
     groups = info.get('groups') or []
     if groups:
@@ -941,7 +1013,9 @@ def _plugin_info(ctx):
         ghtml = ('<div style="display:flex;flex-wrap:wrap;gap:8px">' + gchips + '</div>')
     else:
         ghtml = '<div class="empty-state" style="padding:12px">该插件没有声明配置项（可在「插件配置 → JSON 原文」里直接编辑）。</div>'
-    if doc:
+    if readme:
+        dochtml = _md_light(readme)
+    elif doc:
         dochtml = ('<pre style="white-space:pre-wrap;word-break:break-word;font:inherit;'
                    'line-height:1.7;margin:0;color:var(--text-primary)">' + esc(doc) + '</pre>')
     else:

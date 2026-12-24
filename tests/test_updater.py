@@ -169,5 +169,33 @@ class UpdaterTest(unittest.TestCase):
         self.assertFalse(any("mybot-bot-" in str(c) for c in calls))
 
 
+    def test_multi_deploy_plugins_syncs_readme_docs(self):
+        self._multi("111", "依星")
+        shared = os.path.join(self.root, "plugins")
+        os.makedirs(shared)
+        with open(os.path.join(shared, "wordlib.py"), "w", encoding="utf-8") as f:
+            f.write("old")
+        src = os.path.join(self.tmp.name, "pluginsrc")
+        os.makedirs(os.path.join(src, "docs", "plugins"))
+        with open(os.path.join(src, "wordlib.py"), "w", encoding="utf-8") as f:
+            f.write("new")
+        with open(os.path.join(src, "docs", "plugins", "wordlib.md"), "w", encoding="utf-8") as f:
+            f.write("# 词库 README")
+        with open(os.path.join(src, "README.md"), "w", encoding="utf-8") as f:
+            f.write("# 文档首页")
+        with open(os.path.join(src, "docs", "plugins", "readme_only.md"), "w", encoding="utf-8") as f:
+            f.write("x")
+        changed = self.u.deploy_plugins(src, self.root)
+        self.assertIn("plugins/docs/plugins/wordlib.md", changed)
+        self.assertIn("plugins/README.md", changed)
+        self.assertTrue(os.path.isfile(os.path.join(shared, "docs", "plugins", "wordlib.md")))
+        self.assertTrue(os.path.isfile(os.path.join(shared, "README.md")))
+        self.assertTrue(os.path.isfile(os.path.join(shared, "docs", "plugins", "readme_only.md")))
+        # 非 README 的 md 仍不同步
+        with open(os.path.join(src, "notes.md"), "w", encoding="utf-8") as f:
+            f.write("n")
+        self.assertNotIn("plugins/notes.md", self.u.deploy_plugins(src, self.root))
+
+
 if __name__ == "__main__":
     unittest.main()
