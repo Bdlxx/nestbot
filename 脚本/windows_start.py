@@ -276,11 +276,22 @@ def main(argv=None) -> int:
     ap.add_argument("--root", default=ROOT_DEFAULT, help="数据根目录（默认：仓库根）")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--password", default=None, help="设置面板密码（不给则首次自动生成）")
+    ap.add_argument("--password", nargs="?", const="", default=None,
+                    help="设置面板密码（只写 --password 会提示输入；不给则首次自动生成）")
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--no-bot", action="store_true", help="只起面板（调试/测试用）")
     ap.add_argument("--no-panel", action="store_true", help="只起机器人")
     args = ap.parse_args(argv)
+
+    if args.password == "":
+        import getpass
+        while True:
+            p1 = getpass.getpass("新面板密码: ")
+            p2 = getpass.getpass("再输一次: ")
+            if p1 and p1 == p2:
+                args.password = p1
+                break
+            print("两次不一致或为空，请重试。")
 
     _utf8_console()
     root = os.path.abspath(args.root)
