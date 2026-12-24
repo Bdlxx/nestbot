@@ -883,15 +883,21 @@ def _portal(ctx):
             btns.append(f'<button class="btn btn-default" data-portal-act="stop" data-portal-qq="{esc(qq)}" '
                         f'data-portal-label="停止「{name}」">⏹ 停止</button>')
         btns.append(f'<a class="btn btn-default" href="/panel/?bot={esc(num)}">进入该账号 →</a>')
+        # 每账号的 page 深链快捷入口：不用先进入账号再点导航
+        links = ''.join(
+            f'<a class="btn btn-default" href="/panel/?bot={esc(num)}&page={page}">{label}</a>'
+            for page, label in (('groups', '群聊管理'), ('logs', '运行日志'), ('config', '插件配置')))
+        plugin_title = (f' title="插件：{esc("、".join(str(p) for p in plugins))}"' if plugins else '')
         cards.append(f"""
-        <section class="dash-kpi" data-portal-card="{esc(num)}">
+        <section class="dash-kpi" data-portal-card="{esc(num)}" data-portal-qq="{esc(qq)}" data-portal-name="{name}">
           <div class="k-top">{icon_svg('bot', 14)} {name}
             <span class="el-tag {tag}" style="margin-left:auto">{state_txt}</span></div>
           <div class="k-val">{state_txt}</div>
-          <div class="k-meta">QQ {esc(qq)} · {esc(mode_label)} · 插件 {len(plugins)} 个</div>
+          <div class="k-meta"{plugin_title}>QQ {esc(qq)} · {esc(mode_label)} · 插件 {len(plugins)} 个</div>
           <div class="k-meta">已运行 {fmt_uptime(a.get('uptime'))}</div>
           {err_html}
           <div class="k-foot" style="margin-top:auto">{''.join(btns)}</div>
+          <div class="k-foot" style="margin-top:8px;padding-top:0">{links}</div>
         </section>""")
     return f"""
       <div class="dash-kpis" style="margin-bottom:14px">
@@ -899,13 +905,17 @@ def _portal(ctx):
           <div class="k-top">{icon_svg('dashboard', 14)} 账号总览</div>
           <div class="k-val">{total}<span class="k-sub"> 个账号</span></div>
           <div class="k-meta">运行中 {running} · 已停止/异常 {total - running}</div>
-          <div class="k-foot"><button class="btn btn-default" data-refresh>🔄 刷新</button></div>
+          <div class="k-foot">
+            <button class="btn btn-default" data-portal-restart-all title="依次重启下方全部可见账号">🔄 全部重启</button>
+            <button class="btn btn-default" data-refresh>🔄 刷新</button>
+          </div>
         </section>
       </div>
       <div class="dash-kpis">{''.join(cards)}</div>
       <div class="card"><div class="card-body" style="font-size:12px;color:var(--text-secondary)">
-        在这里可以一次看到全部账号的状态并直接启动/停止/重启；点「进入该账号 →」后使用该账号的
-        仪表盘 / 运行管理 / 插件配置 / 群聊管理 / 日志等页面。
+        在这里可以一次看到全部账号的状态并直接启动/停止/重启；「全部重启」会依次重启下方每个可见账号。
+        每张卡底部的快捷链接可直达该账号的群聊管理 / 运行日志 / 插件配置，
+        点「进入该账号 →」后使用该账号的仪表盘 / 运行管理 等完整面板。
       </div></div>"""
 
 

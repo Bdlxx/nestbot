@@ -112,6 +112,11 @@ PANEL.pluginIcons = {
   marry: 'heart', jm_downloader: 'download', haruka: 'bilibili'
 };
 
+/* page 深链白名单：与后端 web/ui_pages.py 的 PAGES 保持一致（测试会校验）。
+   只认这些 id，其它值一律回落到仪表盘。 */
+var DEEP_LINK_PAGES = ['portal', 'dashboard', 'manage', 'groups', 'group', 'config',
+                       'store', 'logs', 'napcat_logs', 'settings'];
+
 PANEL.nav = [
   { id: 'portal', icon: '🗂️', label: '账号总览', group: '概览' },
   { id: 'dashboard', icon: '📊', label: '仪表盘', group: '概览' },
@@ -142,6 +147,12 @@ let _groupsCache = null, _groupsErr = '';
 /* 插件列表预热：首屏空闲时先拉一次 /plugins（侧栏二级菜单要用）。
    以前是点「插件配置」才开始请求，网络慢时要盯着"加载中..."等一阵。 */
 PANEL.hooks = {
+  /* 深链：/panel/?bot=<num>&page=<pageid> 启动后直达该页；非法 page 回落仪表盘 */
+  startPage: function () {
+    var wanted = '';
+    try { wanted = new URLSearchParams(location.search).get('page') || ''; } catch (e) { wanted = ''; }
+    return DEEP_LINK_PAGES.indexOf(wanted) >= 0 ? wanted : 'dashboard';
+  },
   beforeStart: function () {
     var warm = function () { try { loadPlugins(); } catch (e) { } };
     if (window.requestIdleCallback) requestIdleCallback(warm, { timeout: 1200 });
@@ -580,8 +591,78 @@ PANEL.hooks.mounted.store = function () {
 /* 账号总览（门户 dashboard）的快捷操作：作用于被点的那个账号，不是当前账号 */
 (function () {
   let busy = false;
+
+  /* 门户卡上当前可见的账号（QQ + 名字）——「全部重启」只用这些，不碰其它账号 */
+  function portalAccounts() {
+    const cards = document.querySelectorAll('[data-portal-card]');
+    const list = [];
+    for (let i = 0; i < cards.length; i++) {
+      const qq = cards[i].getAttribute('data-portal-qq') || '';
+      if (!qq) continue;
+      list.push({ qq: qq, name: cards[i].getAttribute('data-portal-name') || qq });
+    }
+    return list;
+  }
+
+  function setAllBtn(text, disabled) {
+    /* 20s 轮询可能整页重渲染，每次重新找按钮，别改已经被换掉的旧节点 */
+    const btn = document.querySelector('[data-portal-restart-all]');
+    if (btn) { btn.disabled = disabled; btn.textContent = text; }
+  }
+
+  /* 全部重启：确认一次后按卡片顺序串行 POST /api/bot/<qq>/restart；单个失败不挡后面的 */
+  async function restartAll(btn) {
+    const list = portalAccounts();
+    if (!list.length) { PANEL.toast('没有可见的账号', 'error'); return; }
+    if (!window.confirm('确定依次重启全部 ' + list.length + ' 个账号吗？\n'
+        + list.map(function (a) { return a.name; }).join('、'))) return;
+    busy = true;
+    PANEL.stopPoll();               /* 进行中别让 20s 轮询重渲染把进度/禁用状态冲掉 */
+    const old = btn.textContent;
+    btn.disabled = true;
+    const failed = [];
+    try {
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        setAllBtn('重启中 ' + (i + 1) + '/' + list.length + '：' + a.name + '…', true);
+        try {
+          const d = await post('/api/bot/' + encodeURIComponent(a.qq) + '/restart', {});
+          if (!(d && d.success)) throw new Error((d && (d.message || d.error)) || '未知错误');
+        } catch (e) {
+          const msg = (e && e.message) || String(e);
+          failed.push(a.name + '：' + msg);
+          PANEL.toast('「' + a.name + '」重启失败：' + msg, 'error');
+        }
+      }
+    } finally {
+      busy = false;
+      setAllBtn(old, false);
+      /* 还在门户页才恢复 20s 轮询（与 mounted.portal 的配置一致）；中途切页就别打扰新页面 */
+      if (PANEL.page === 'portal') {
+        PANEL.startPoll(function () { PANEL.refreshCurrentPage(); }, 20000);
+      }
+    }
+    if (failed.length) {
+      PANEL.toast('全部重启结束：' + (list.length - failed.length) + ' 成功，' + failed.length
+        + ' 失败（' + failed.join('；') + '）', 'error');
+    } else {
+      PANEL.toast('全部 ' + list.length + ' 个账号已重启', 'success');
+    }
+    if (PANEL.page === 'portal') {
+      setTimeout(function () { PANEL.refreshCurrentPage(); }, 800);
+    }
+  }
+
   document.addEventListener('click', function (e) {
-    const el = e.target && e.target.closest ? e.target.closest('[data-portal-act]') : null;
+    const t = e.target;
+    const allBtn = t && t.closest ? t.closest('[data-portal-restart-all]') : null;
+    if (allBtn) {
+      e.preventDefault();
+      if (busy) return;
+      restartAll(allBtn);
+      return;
+    }
+    const el = t && t.closest ? t.closest('[data-portal-act]') : null;
     if (!el) return;
     e.preventDefault();
     if (busy) return;

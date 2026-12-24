@@ -1,6 +1,7 @@
 """门户 dashboard（账号总览）测试：页面渲染 + _portal_accounts 数据聚合。"""
 import json
 import os
+import re
 import sys
 import unittest
 from unittest import mock
@@ -41,6 +42,42 @@ class PortalPageTest(unittest.TestCase):
     def test_portal_empty(self):
         html = self.ui.render_page("portal", {"portal_accounts": []})["html"]
         self.assertIn("没有可见的账号", html)
+
+    def test_portal_cards_have_deep_links_and_restart_all(self):
+        ctx = {"portal_accounts": [
+            {"num": "740979632", "qq": "740979632", "name": "依星", "running": True,
+             "mode": "dual", "mode_label": "合并版", "plugins": ["wordlib", "pseudo"], "uptime": 100},
+            {"num": "2551736206", "qq": "2551736206", "name": "羽笙", "running": False,
+             "plugins": [], "uptime": 0},
+        ]}
+        html = self.ui.render_page("portal", ctx)["html"]
+        for num in ("740979632", "2551736206"):
+            self.assertIn(f'href="/panel/?bot={num}"', html)        # 进入该账号
+            for page in ("groups", "logs", "config"):              # page 深链直达
+                self.assertIn(f'href="/panel/?bot={num}&page={page}"', html)
+        self.assertIn('data-portal-restart-all', html)
+        self.assertIn("全部重启", html)
+        self.assertIn('data-portal-qq="740979632"', html)
+        self.assertIn('data-portal-name="依星"', html)
+        self.assertIn('title="插件：wordlib、pseudo"', html)      # 插件明细 title
+
+    def test_panel_page_deeplink_whitelist_matches_backend_pages(self):
+        """前端 page 深链白名单必须与后端 PAGES 一致，非法值回落仪表盘。"""
+        path = os.path.join(WEB, "panel", "index.html")
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        m = re.search(r"var DEEP_LINK_PAGES = \[([^\]]*)\]", src)
+        self.assertIsNotNone(m, "index.html 缺少 DEEP_LINK_PAGES 白名单")
+        got = re.findall(r"'([^']+)'", m.group(1))
+        self.assertEqual(sorted(self.ui.PAGES.keys()), sorted(got))
+        self.assertIn("new URLSearchParams(location.search).get('page')", src)
+        self.assertIn("startPage: function", src)
+        self.assertIn("DEEP_LINK_PAGES.indexOf(wanted) >= 0 ? wanted : 'dashboard'", src)
+        # 全部重启的点击委托（同一段 IIFE 里）与串行 POST
+        self.assertIn("data-portal-restart-all", src)
+        self.assertIn("async function restartAll", src)
+        self.assertIn("encodeURIComponent(a.qq) + '/restart', {}", src)
+        self.assertIn("window.confirm", src)
 
 
 class PortalAccountsDataTest(unittest.TestCase):
