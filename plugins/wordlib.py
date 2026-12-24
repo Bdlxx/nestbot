@@ -850,7 +850,20 @@ def is_privileged(user_id: int) -> bool:
         return False
 
 # ========== 图片缓存 ==========
-CACHE_DIR = os.path.expanduser("~/napcat/cache/images")
+def _resolve_cache_dir():
+    """图片缓存目录：优先用实例 config.json 的 NAPCAT_CACHE_HOST（= NapCat 容器挂载的宿主机目录），
+    否则退回 ~/napcat/cache/images（Windows 原生 NapCat / 老部署）。
+    不这样做的话，图片会写到一个容器根本挂载不到的地方 → 发出去是坏图。"""
+    try:
+        from utils.config import get_config
+        explicit = str(get_config("NAPCAT_CACHE_HOST", "") or "").strip()
+        if explicit:
+            return explicit
+    except Exception:
+        pass
+    return os.path.expanduser("~/napcat/cache/images")
+
+CACHE_DIR = _resolve_cache_dir()
 CONTAINER_CACHE_PATH = "/app/cache/images"
 os.makedirs(CACHE_DIR, exist_ok=True)
 
@@ -1259,6 +1272,74 @@ _register_commands()
 _sync_command_labels(save=True)
 
 
+def _spawn(target, *args):
+    """daemon 后台线程：异常只记日志（收线程不阻塞）"""
+    def _run():
+        try:
+            target(*args)
+        except Exception as e:
+            plog("error", f"后台任务异常: {type(e).__name__}: {e}")
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def _send_word_reply(event, reply_text, user_id):
+    """词条回复：解析 [img:]/[avatar]/[next] 标记并发送（后台线程；download_image 可能慢）"""
+    # 解析特殊标记
+    pattern = r'\[img:(?P<img>.*?)\]|\[@\[QQ\]\]|\[@qq\]|\[@QQ\]|\[avatar\]|\[next\]'
+    segments = []
+    last_end = 0
+    for match in re.finditer(pattern, reply_text):
+        start, end = match.span()
+        if start > last_end:
+            segments.append({
+                "type": "text",
+                "data": {"text": reply_text[last_end:start]}
+            })
+        if match.group("img"):
+            img_url = match.group("img").strip()
+            if img_url:
+                img_file = download_image(img_url)
+                segments.append({"type": "image", "data": {"file": img_file}})
+        elif match.group(0) in ["[@qq]", "[@QQ]", "[@QQ]"]:
+            segments.append({"type": "at", "data": {"qq": str(user_id)}})
+        elif match.group(0) == "[avatar]":
+            avatar_url = f"https://q1.qlogo.cn/g?b=qq&nk={user_id}&s=640"
+            avatar_file = download_image(avatar_url)
+            segments.append({"type": "image", "data": {"file": avatar_file}})
+        elif match.group(0) == "[next]":
+            segments.append({"type": "next"})
+        last_end = end
+    if last_end < len(reply_text):
+        segments.append({
+            "type": "text",
+            "data": {"text": reply_text[last_end:]}
+        })
+
+    if not segments:
+        segments = [{"type": "text", "data": {"text": reply_text}}]
+
+    # 按 [next] 分割消息
+    message_parts = []
+    current_part = []
+    for seg in segments:
+        if seg.get("type") == "next":
+            if current_part:
+                message_parts.append(current_part)
+                current_part = []
+        else:
+            current_part.append(seg)
+    if current_part:
+        message_parts.append(current_part)
+
+    if len(message_parts) == 1:
+        send_message(event, message_parts[0])
+    else:
+        for idx, part in enumerate(message_parts):
+            send_message(event, part)
+            if idx < len(message_parts) - 1:
+                time.sleep(0.5)
+
+
 def handle_message(event: dict, data: dict) -> bool:
     global re
     raw_msg = command_text(event)
@@ -1455,60 +1536,8 @@ def handle_message(event: dict, data: dict) -> bool:
                 return match.group(0)
             reply_text = re.sub(r"\[r(\d+-\d+)\]", replace_random, reply_text)
 
-            # 解析特殊标记
-            pattern = r'\[img:(?P<img>.*?)\]|\[@\[QQ\]\]|\[@qq\]|\[@QQ\]|\[avatar\]|\[next\]'
-            segments = []
-            last_end = 0
-            for match in re.finditer(pattern, reply_text):
-                start, end = match.span()
-                if start > last_end:
-                    segments.append({
-                        "type": "text",
-                        "data": {"text": reply_text[last_end:start]}
-                    })
-                if match.group("img"):
-                    img_url = match.group("img").strip()
-                    if img_url:
-                        img_file = download_image(img_url)
-                        segments.append({"type": "image", "data": {"file": img_file}})
-                elif match.group(0) in ["[@qq]", "[@QQ]", "[@QQ]"]:
-                    segments.append({"type": "at", "data": {"qq": str(user_id)}})
-                elif match.group(0) == "[avatar]":
-                    avatar_url = f"https://q1.qlogo.cn/g?b=qq&nk={user_id}&s=640"
-                    avatar_file = download_image(avatar_url)
-                    segments.append({"type": "image", "data": {"file": avatar_file}})
-                elif match.group(0) == "[next]":
-                    segments.append({"type": "next"})
-                last_end = end
-            if last_end < len(reply_text):
-                segments.append({
-                    "type": "text",
-                    "data": {"text": reply_text[last_end:]}
-                })
+            _spawn(_send_word_reply, event, reply_text, user_id)
 
-            if not segments:
-                segments = [{"type": "text", "data": {"text": reply_text}}]
-
-            # 按 [next] 分割消息
-            message_parts = []
-            current_part = []
-            for seg in segments:
-                if seg.get("type") == "next":
-                    if current_part:
-                        message_parts.append(current_part)
-                        current_part = []
-                else:
-                    current_part.append(seg)
-            if current_part:
-                message_parts.append(current_part)
-
-            if len(message_parts) == 1:
-                send_message(event, message_parts[0])
-            else:
-                for idx, part in enumerate(message_parts):
-                    send_message(event, part)
-                    if idx < len(message_parts) - 1:
-                        time.sleep(0.5)
             return True
 
     return False
