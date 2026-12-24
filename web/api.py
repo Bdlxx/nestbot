@@ -7,7 +7,7 @@ import socket
 import subprocess
 import time
 from functools import wraps
-from flask import Flask, jsonify, request, send_from_directory, session
+from flask import Flask, jsonify, request, send_from_directory, session, redirect
 
 # ====== 路径 ======
 STATIC_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1494,6 +1494,37 @@ def _count_lines(path):
     return cnt
 
 
+def _journal_account_log(b, n_lines):
+    """多账号：没有 runtime.log 时，从 mybot-all 的 journal 里按账号名捞日志。
+
+    单实例 main.py 用 Tee 写 runtime.log；多账号 main_multi 只 print 到 stdout（→ journal），
+    所以 accounts/<QQ>/runtime.log 不存在、日志页会是空的（2026-12-25 审计 B1）。
+    匹配形如 `MM-DD HH:MM:SS [info] 依星 | ...` 的行，或控制口的 `[账号 740979632]` 行。
+    返回 list[str]；读不到 / 无匹配 → None。
+    """
+    name = str(b.get('name') or '').strip()
+    qq = str(b.get('qq') or '')
+    if not name and not qq:
+        return None
+    try:
+        r = subprocess.run(["journalctl", "-u", "mybot-all", "-o", "cat",
+                            "-n", "3000", "--no-pager"],
+                           capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+    if r.returncode != 0 or not r.stdout:
+        return None
+    want_name = (name + " | ") if name else None
+    want_acct = ("[账号 %s]" % qq) if qq else None
+    rows = []
+    for ln in r.stdout.splitlines():
+        if (want_name and want_name in ln) or (want_acct and want_acct in ln):
+            rows.append(ln)
+    if not rows:
+        return None
+    return rows[-int(n_lines):]
+
+
 @app.route('/api/bot/<n>/log')
 @login_required
 def bot_log(n):
@@ -1511,6 +1542,10 @@ def bot_log(n):
     if os.path.exists(log_file):
         lines = _tail_lines(log_file, n_lines)
         return jsonify({'log': '\n'.join(lines), 'total': _count_lines(log_file)})
+    # 多账号：没有 runtime.log 时回退 journal（mybot-all），按账号名过滤（审计 B1）
+    jl = _journal_account_log(b, n_lines)
+    if jl:
+        return jsonify({'log': '\n'.join(jl), 'total': len(jl)})
     return jsonify({'log': '暂无日志', 'total': 0})
 
 @app.route('/api/bot/<n>/napcat-log')
@@ -1967,13 +2002,23 @@ def _portal_accounts():
         qq = str(b.get('qq') or n)
         a = (ma or {}).get(qq) or {}
         st = str(a.get('state') or ('running' if running else 'stopped'))
+        # 2026-12-25 审计 B4：原来看运行时 plugins（有 handle 的才列），账号停止时为空 → 「插件 0 个」。
+        # 改成看 config 的 PLUGINS 白名单（已配置），与账号是否在跑无关；没有 config 才回退运行时清单。
+        _pl = []
+        try:
+            _cfg = read_json(os.path.join(str(b.get('dir') or ''), 'config.json')) or {}
+            _pl = [str(x) for x in (_cfg.get('PLUGINS') or []) if str(x).strip()]
+        except Exception:
+            _pl = []
+        if not _pl:
+            _pl = list(a.get('plugins') or [])
         out.append({
             'num': n, 'qq': qq, 'name': b.get('name') or qq,
             'mode': mode, 'mode_label': MODE_LABELS.get(mode, mode),
             'platform': b.get('platform') or 'onebot_v11',
             'running': running, 'state': st,
             'transport': a.get('transport') or mode,
-            'plugins': list(a.get('plugins') or []),
+            'plugins': _pl,
             'broken': len(a.get('broken') or {}),
             'error': a.get('error') or '',
             'uptime': uptime, 'pid': pid,
@@ -2618,7 +2663,11 @@ def serve_panel():
 
 @app.route('/panel/config/')
 def serve_panel_config():
-    return send_from_directory(os.path.join(STATIC_DIR, 'panel', 'config'), 'index.html')
+    """旧版独立配置页（web/panel/config/index.html，988 行旧 UI）已废弃（2026-12-25 审计 B3）。
+
+    现行配置页 = /panel/?page=config；老书签用 302 带过去，避免 404。
+    """
+    return redirect('/panel/?page=config', code=302)
 
 # 面板静态资源只放行这些；源码/配置类后缀一律 404
 _STATIC_DENY_SUFFIX = ('.py', '.pyc', '.pyo', '.json', '.md', '.sh', '.sql',

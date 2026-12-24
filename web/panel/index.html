@@ -14,7 +14,7 @@
 </head>
 <body>
 <script src="cfg_form.js?v=2feb29d0"></script>
-<script src="panel.js?v=c9487374"></script>
+<script src="panel.js?v=3d298b07"></script>
 <script>
 /* ==========================================================================
    Linux 机器人面板：这里**只声明"接口在哪"和"显示哪些页"**。
@@ -129,17 +129,13 @@ PANEL.nav = [
 
 /* 左下角「设置」齿轮里放什么（Windows 端放的是"更新/设置/引导"三个页面；
    Linux 这边：设置页 + 三个动作型菜单项，共用外壳会按 id 找页面、或直接执行 run()） */
+/* 左下角「设置」齿轮：点它直接进设置页（2026-12-25 去重，整改意见 A1-A4）。
+   原来弹出菜单 4 项里有 3 项别处已有入口，已删：
+   - 「切换机器人」→ 左上角账号卡弹层（accountPop）
+   - 「打开 NapCat 面板」→ 仪表盘 / 运行管理的操作区按钮（未配 NAPCAT_WEBUI 不显示）
+   - 「退出登录」→ 顶栏右侧的「🚪 退出」 */
 PANEL.appMenu = [
-  { id: 'settings', icon: '⚙️', label: '设置' },
-  { id: 'switch-bot', icon: '🔀', label: '切换机器人', run: function () { location.href = '/'; } },
-  { id: 'open-napcat', icon: '🖥️', label: '打开 NapCat 面板', run: function () {
-      PANEL.api('/api/bot/' + botNum + '/napcat-status').then(function (d) {
-        const url = (d && (d.webui || (d.data && d.data.webui))) || '';
-        if (url) window.open(url, '_blank', 'noopener');
-        else PANEL.toast('该实例没有配置 NapCat 面板地址（注册文件的 INST_NAPCAT_WEBUI）', 'error');
-      }).catch(function (e) { PANEL.toast('打开失败：' + (e && e.message || e), 'error'); });
-  } },
-  { id: 'logout', icon: '🚪', label: '退出登录', run: function () { PANEL.hooks.logout(); } }
+  { id: 'settings', icon: '⚙️', label: '设置' }
 ];
 
 /* 群列表（给 cfg_form.js 的群号选择器用）：从群组页片段里取，拿不到就退化成手填 */

@@ -130,13 +130,24 @@ def log_toolbar(sfx, lines, auto=True, with_filter=True):
 
 
 def logs_page(ctx, title='运行日志', subtitle='', napcat=False):
-    """运行日志页（两端同一套；napcat=True 时用容器日志的查看器 id）"""
+    """运行日志页（两端同一套；napcat=True 时用容器日志的查看器 id）
+
+    2026-12-25 审计 B2：napcat_logs 页此前是孤儿（PAGES 有但没有任何入口）。
+    这里在两页顶部都加「运行日志｜NapCat 日志」切换 tab（data-nav → 外壳 navigate）。
+    """
     sfx = '2' if napcat else ''
     viewer_id = 'napcatLogViewer' if napcat else 'logViewer'
     ctx = ctx or {}
+    tabs = ('<div class="cf-tabs" style="margin-bottom:10px">'
+            f'<button type="button" class="btn btn-default mini{" on" if not napcat else ""}" '
+            f'data-nav="logs">运行日志</button>'
+            f'<button type="button" class="btn btn-default mini{" on" if napcat else ""}" '
+            f'data-nav="napcat_logs">NapCat 日志</button>'
+            '</div>')
     return (f'<div class="card"><div class="card-header"><h3>{esc(title)}</h3>'
             f'<span style="font-size:12px;color:var(--text-secondary)" id="logTotalInfo">{esc(subtitle)}</span></div>'
             f'<div class="card-body">'
+            f'{tabs}'
             f'{log_toolbar(sfx, ctx.get("log_lines", 100), ctx.get("log_auto", True), with_filter=not napcat)}'
             f'<div class="log-viewer" id="{viewer_id}" style="max-height:calc(100vh - 260px)">加载中...</div>'
             f'</div></div>')

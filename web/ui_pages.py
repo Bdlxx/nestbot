@@ -893,7 +893,7 @@ def _portal(ctx):
           <div class="k-top">{icon_svg('bot', 14)} {name}
             <span class="el-tag {tag}" style="margin-left:auto">{state_txt}</span></div>
           <div class="k-val">{state_txt}</div>
-          <div class="k-meta"{plugin_title}>QQ {esc(qq)} · {esc(mode_label)} · 插件 {len(plugins)} 个</div>
+          <div class="k-meta"{plugin_title}>QQ {esc(qq)} · {esc(mode_label)} · 已配置插件 {len(plugins)} 个</div>
           <div class="k-meta">已运行 {fmt_uptime(a.get('uptime'))}</div>
           {err_html}
           <div class="k-foot" style="margin-top:auto">{''.join(btns)}</div>
