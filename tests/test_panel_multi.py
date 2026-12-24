@@ -74,5 +74,13 @@ class PanelMultiTest(unittest.TestCase):
         self.assertEqual(os.path.join(legacy, "plugins"), api._plugins_dir({"dir": legacy}))
 
 
+    def test_plugins_dir_follows_instances_root_override(self):
+        """INSTANCES_ROOT 被 NESTBOT_INSTANCES_ROOT 覆盖时，共享 plugins 也要跟过去。"""
+        b = {"dir": os.path.join(self.root, "accounts", "740979632")}
+        with mock.patch.object(api, "INSTANCES_ROOT", self.root):
+            os.makedirs(os.path.join(self.root, "plugins"), exist_ok=True)
+            self.assertEqual(os.path.join(self.root, "plugins"), api._plugins_dir(b))
+
+
 if __name__ == "__main__":
     unittest.main()

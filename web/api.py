@@ -1987,8 +1987,9 @@ def _plugins_dir(b):
     d = os.path.join(b.get('dir', ''), 'plugins')
     if os.path.isdir(d):
         return d
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    shared = os.path.join(root, 'plugins')
+    # 共享 plugins 跟 INSTANCES_ROOT（= NESTBOT_INSTANCES_ROOT 可覆盖）走；
+    # 不能从 __file__ 反推代码根：--root 自定义数据根时两者不同（Windows 测试根）。
+    shared = os.path.join(INSTANCES_ROOT, 'plugins')
     if os.path.isdir(shared):
         return shared
     return d
