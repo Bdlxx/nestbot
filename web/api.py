@@ -254,6 +254,30 @@ def _read_master_qq(project_dir):
     return str(ml or '')
 
 
+def _read_registry_env(qq):
+    """install.sh 注册文件（脚本/registry/<qq>.sh）里的 INST_* 变量。
+
+    2026-12-25 审计遗留：多账号 BOTS 只从 accounts/<qq>/config.json 造，里面没有
+    INST_CONTAINER / INST_NAPCAT_WEBUI —— 但旧注册文件里还有（napcat/napcat2/napcat3、
+    yixing/yusheng.bdlxx.com）。NapCat 日志 / 二维码 / 重启 / WebUI 入口都要用它们。
+    """
+    out = {}
+    for reg_dir in (INSTANCES_DIR, LEGACY_INSTANCES_DIR):
+        p = os.path.join(reg_dir, f"{qq}.sh")
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("INST_") and "=" in line:
+                        k, _, v = line.partition("=")
+                        out[k.strip()] = v.strip().strip('"').strip("'")
+        except OSError:
+            continue
+        if out:
+            break
+    return out
+
+
 def discover_instances() -> dict:
     """动态发现所有已部署实例，返回 {编号: {name, screen, dir, qq, master, napcat_port}}
 
@@ -335,6 +359,7 @@ def discover_instances() -> dict:
             continue
         if _cfg.get('RETIRED'):
             continue
+        _reg_env = _read_registry_env(_qq)
         _tr = _cfg.get('TRANSPORTS') or []
         _dual = isinstance(_tr, (list, tuple)) and 'official' in [str(x) for x in _tr]
         _platform = 'qq_official' if str(_cfg.get('PLATFORM') or '') == 'qq_official' else 'onebot_v11'
@@ -346,8 +371,8 @@ def discover_instances() -> dict:
             'qq': str(_cfg.get('BOT_QQ') or _qq),
             'master': _read_master_qq(_d),
             'napcat_port': _parse_napcat_port(str(_cfg.get('NAPCAT_HTTP') or '')),
-            'container': f"napcat_{_qq}",
-            'napcat_webui': str(_cfg.get('NAPCAT_WEBUI') or ''),
+            'container': _reg_env.get('INST_CONTAINER') or f"napcat_{_qq}",
+            'napcat_webui': str(_cfg.get('NAPCAT_WEBUI') or _reg_env.get('INST_NAPCAT_WEBUI') or ''),
             'platform': _platform,
             'mode': 'dual' if _dual else ('official' if _platform == 'qq_official' else 'napcat'),
             'app_id': str(_cfg.get('QQ_APP_ID') or ''),
