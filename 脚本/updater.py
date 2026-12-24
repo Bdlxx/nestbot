@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""nestbot 快捷更新器（服务器只留实例 + 运行代码，不带 .git / 开发目录）。
+
+流程：
+  1. 从 GitHub 下载最新「主仓 master」+「插件仓 main」tarball 到临时目录
+     （也可用 --main-source / --plugin-source 指向本地目录，离线测试用）
+  2. 把主仓的运行代码（core/delivery/db/platforms/transports/utils/web/ops/脚本… + 入口）
+     同步到本机根目录（= 本脚本的上两级，/root/botnest）
+  3. 调 `脚本/deploy_code.py` 把核心代码按实例类型（官方入口/NapCat 入口）同步到各实例
+  4. 把插件仓里**实例已安装**的插件文件同步进 `<实例>/plugins/`：
+     wordlib.py 的模板里用「依星」做占位 → 按实例 config.json 的 BOT_NAME 替换
+  5. 重启 mybot-api / online-watch / 各 mybot-bot-<QQ>，打印结果
+
+不进服务器的开发目录：tests/ docs/ dev/（整个跳过，不拷贝）。
+
+用法（服务器上）：
+    python3 脚本/updater.py            # 一键更新
+    python3 脚本/updater.py --dry-run  # 只看会改哪些文件
+    python3 脚本/updater.py --no-restart
+本地离线测试：
+    python3 脚本/updater.py --main-source D:\\Bdlxx\\botnest --plugin-source D:\\Bdlxx\\botnest\\.plugin-src
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MAIN_URL = "https://codeload.github.com/Bdlxx/nestbot/tar.gz/refs/heads/master"
+PLUGIN_URL = "https://codeload.github.com/Bdlxx/nestbot-Plugins/tar.gz/refs/heads/main"
+
+# 主仓里属于「运行代码」的目录 / 文件（tests docs dev 等开发信息不在内）
+RUNTIME_DIRS = ("assets", "core", "db", "delivery", "nestbot", "nonebot_plugins", "ops",
+                "platforms", "searxng", "templates", "transports", "utils", "web", "脚本")
+RUNTIME_FILES = ("main.py", "qqbot_main.py", "main_legacy.py", "qqbot_main_legacy.py",
+                 "requirements.txt")
+# 插件仓模板里词库默认触发词用「依星」占位；实例按 config.json 的 BOT_NAME 替换
+BOT_NAME_TOKEN = "依星"
+
+
+def _log(msg):
+    print(msg, flush=True)
+
+
+def _same(a, b):
+    try:
+        if os.path.getsize(a) != os.path.getsize(b):
+            return False
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            return fa.read() == fb.read()
+    except OSError:
+        return False
+
+
+def _copy(sp, dp):
+    os.makedirs(os.path.dirname(dp) or ".", exist_ok=True)
+    shutil.copyfile(sp, dp)
+
+
+def _download(url, dest):
+    req = urllib.request.Request(url, headers={"User-Agent": "nestbot-updater/1.0"})
+    with urllib.request.urlopen(req, timeout=180) as r, open(dest, "wb") as f:
+        shutil.copyfileobj(r, f)
+
+
+def _extract(tar_path, dest):
+    with tarfile.open(tar_path, "r:gz") as tf:
+        try:
+            tf.extractall(dest, filter="data")
+        except TypeError:                      # Python < 3.12
+            tf.extractall(dest)
+    entries = [os.path.join(dest, x) for x in os.listdir(dest)]
+    dirs = [e for e in entries if os.path.isdir(e)]
+    return dirs[0] if len(dirs) == 1 else dest
+
+
+def fetch_repo(url, workdir, name, local_dir=None):
+    """返回仓库解出来的根目录。local_dir 给了就不下载。"""
+    if local_dir:
+        if not os.path.isdir(local_dir):
+            raise SystemExit(f"本地目录不存在：{local_dir}")
+        return local_dir
+    tgz = os.path.join(workdir, name + ".tar.gz")
+    _download(url, tgz)
+    sub = os.path.join(workdir, name)
+    os.makedirs(sub, exist_ok=True)
+    return _extract(tgz, sub)
+
+
+def sync_runtime(src, root, dry=False):
+    """主仓运行代码 → root（服务器根）。返回改动相对路径列表。"""
+    changed = []
+    for name in RUNTIME_DIRS:
+        s = os.path.join(src, name)
+        if not os.path.isdir(s):
+            continue
+        for cur, dirs, files in os.walk(s):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            for f in files:
+                if f.endswith(".pyc"):
+                    continue
+                sp = os.path.join(cur, f)
+                rel = os.path.relpath(sp, src)
+                dp = os.path.join(root, rel)
+                if _same(sp, dp):
+                    continue
+                changed.append(rel.replace("\\", "/"))
+                if not dry:
+                    _copy(sp, dp)
+    for f in RUNTIME_FILES:
+        sp = os.path.join(src, f)
+        if not os.path.isfile(sp):
+            continue
+        dp = os.path.join(root, f)
+        if _same(sp, dp):
+            continue
+        changed.append(f)
+        if not dry:
+            _copy(sp, dp)
+    return sorted(changed)
+
+
+def find_instances(root):
+    """root 下带 config.json 的目录 = 实例；RETIRED 的跳过。"""
+    out = []
+    for name in sorted(os.listdir(root)):
+        d = os.path.join(root, name)
+        if not (os.path.isdir(d) and os.path.isfile(os.path.join(d, "config.json"))):
+            continue
+        try:
+            import json
+            with open(os.path.join(d, "config.json"), encoding="utf-8") as f:
+                cfg = json.load(f) or {}
+            if cfg.get("RETIRED"):
+                continue
+            out.append((d, str(cfg.get("BOT_NAME") or "")))
+        except Exception:
+            out.append((d, ""))
+    return out
+
+
+def deploy_plugins(src_plugin, root, dry=False):
+    """插件仓 → 各实例 plugins/（只更新实例本来就有的文件）。
+
+    wordlib.py：模板里的「依星」→ 该实例 config.json 的 BOT_NAME（按实例校正 default）。
+    """
+    changed = []
+    for inst, bot_name in find_instances(root):
+        pdir = os.path.join(inst, "plugins")
+        if not os.path.isdir(pdir):
+            continue
+        for cur, dirs, files in os.walk(src_plugin):
+            dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "data")]
+            for f in files:
+                if f.endswith((".pyc", ".md")) or f == ".gitignore":
+                    continue
+                sp = os.path.join(cur, f)
+                rel = os.path.relpath(sp, src_plugin)
+                dp = os.path.join(pdir, rel)
+                if not os.path.isfile(dp):          # 没装过的插件不自动装
+                    continue
+                if rel == "wordlib.py" and bot_name:
+                    try:
+                        with open(sp, encoding="utf-8") as fh:
+                            data = fh.read().replace(BOT_NAME_TOKEN, bot_name)
+                        with open(dp, encoding="utf-8") as fh:
+                            old = fh.read()
+                        if data == old:
+                            continue
+                        changed.append(f"{os.path.basename(inst)}/{rel}")
+                        if not dry:
+                            with open(dp, "w", encoding="utf-8", newline="") as fh:
+                                fh.write(data)
+                        continue
+                    except Exception:
+                        pass
+                if _same(sp, dp):
+                    continue
+                changed.append(f"{os.path.basename(inst)}/{rel}")
+                if not dry:
+                    _copy(sp, dp)
+    return sorted(changed)
+
+
+def deploy_core(root, dry=False):
+    """调现有 deploy_code.py 把核心目录按实例类型同步（官方/NapCat 入口分清楚）。"""
+    script = os.path.join(root, "脚本", "deploy_code.py")
+    if not os.path.isfile(script):
+        _log("⚠ 找不到 脚本/deploy_code.py，跳过核心同步")
+        return False
+    cmd = [sys.executable, script] + (["--dry-run"] if dry else [])
+    _log("→ " + " ".join(cmd))
+    return subprocess.run(cmd, cwd=root).returncode == 0
+
+
+def restart_services(root, dry=False):
+    """重启面板/监控 + 各 bot 单元（systemctl 不存在就跳过，比如本地 Windows）。"""
+    if dry or not shutil.which("systemctl"):
+        _log("（未重启：dry-run 或无 systemctl）")
+        return []
+    units = ["mybot-api", "online-watch"]
+    units += [f"mybot-bot-{os.path.basename(d)}" for d, _ in find_instances(root)]
+    ok = []
+    for u in units:
+        r = subprocess.run(["systemctl", "restart", u], capture_output=True, text=True)
+        _log(f"  systemctl restart {u}: {'ok' if r.returncode == 0 else r.stderr.strip()[:120]}")
+        if r.returncode == 0:
+            ok.append(u)
+    return ok
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="nestbot 快捷更新器")
+    ap.add_argument("--dry-run", action="store_true", help="只显示会改哪些文件，不写不重启")
+    ap.add_argument("--no-restart", action="store_true")
+    ap.add_argument("--only-core", action="store_true", help="只更新主仓运行代码")
+    ap.add_argument("--only-plugins", action="store_true", help="只更新插件")
+    ap.add_argument("--main-source", help="用本地主仓目录代替 GitHub（测试用）")
+    ap.add_argument("--plugin-source", help="用本地插件仓目录代替 GitHub（测试用）")
+    ap.add_argument("--root", default=ROOT, help=argparse.SUPPRESS)
+    args = ap.parse_args(argv)
+
+    root = os.path.abspath(args.root)
+    with tempfile.TemporaryDirectory(prefix="nestbot-updater-") as tmp:
+        main_src = None
+        plugin_src = None
+        if not args.only_plugins:
+            _log("→ 获取主仓…")
+            main_src = fetch_repo(MAIN_URL, tmp, "main", args.main_source)
+        if not args.only_core:
+            _log("→ 获取插件仓…")
+            plugin_src = fetch_repo(PLUGIN_URL, tmp, "plugins", args.plugin_source)
+
+        if main_src:
+            changed = sync_runtime(main_src, root, dry=args.dry_run)
+            _log(f"主仓运行代码：{len(changed)} 个文件有变化")
+            for c in changed[:80]:
+                _log("   " + c)
+            if len(changed) > 80:
+                _log(f"   … 还有 {len(changed) - 80} 个")
+            if not args.dry_run and not deploy_core(root, dry=False):
+                _log("✗ 核心同步失败")
+                return 1
+        if plugin_src:
+            changed = deploy_plugins(plugin_src, root, dry=args.dry_run)
+            _log(f"插件：{len(changed)} 个文件有变化")
+            for c in changed[:80]:
+                _log("   " + c)
+            if len(changed) > 80:
+                _log(f"   … 还有 {len(changed) - 80} 个")
+
+    if not args.no_restart and not args.dry_run:
+        _log("→ 重启服务…")
+        restart_services(root, dry=False)
+    _log("✅ 完成" if not args.dry_run else "（dry-run，未修改任何文件）")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
