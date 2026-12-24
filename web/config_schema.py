@@ -112,7 +112,7 @@ def normalize_field(name: str, raw: Any) -> dict[str, Any]:
 
     field: dict[str, Any] = {"name": name, "type": ftype}
     field["label"] = str(raw.get("label") or name)
-    for key in ("help", "placeholder", "unit", "accept", "group", "path"):
+    for key in ("help", "placeholder", "unit", "accept", "group", "tab", "path"):
         if raw.get(key) not in (None, ""):
             field[key] = str(raw[key])
     if "path" in field:
@@ -549,6 +549,27 @@ def _same_value(a: Any, b: Any) -> bool:
 
 # ---------------------------------------------------------------- 对外汇总
 
+# ---- 顶部 Tab 归类（2026-12-24，参考锅巴：Tab → 卡片(group) → 字段） ----
+# 插件 schema 的 group 仍是卡片；这里把 group 归到 4~5 个顶部 Tab。
+# 插件可以用 __config_schema__ 里字段的 "tab" 显式覆盖；否则按下表（默认「基础设置」）。
+TAB_BY_GROUP = {
+    "指令": "指令",
+    "回复模板": "文案模板",
+    "回复文案": "文案模板",
+    "推送模板": "文案模板",
+    "语音": "语音与表情",
+    "表情包": "语音与表情",
+    "其它": "其它",
+    "其他": "其它",
+}
+TAB_DEFAULT = "基础设置"
+
+
+def tab_for_group(group):
+    g = (group or "").strip()
+    return TAB_BY_GROUP.get(g, TAB_DEFAULT)
+
+
 def build_payload(declared_raw: Any, values: dict[str, Any]
                   ) -> dict[str, Any]:
     """给面板的一份完整数据：字段表 + 当前值 + 是声明还是推断 + schema 自身的问题"""
@@ -570,6 +591,8 @@ def build_payload(declared_raw: Any, values: dict[str, Any]
         # unset：配置文件里当前**没有**这一项（插件声明了它但还没写过）。面板据此提示，
         # 保存时也不会把声明里的默认值"落地"进配置文件（见 validate_and_merge）。
         f["unset"] = not present
+        if not f.get("tab"):
+            f["tab"] = tab_for_group(f.get("group"))
         out_fields.append(f)
     return {
         "declared": declared,

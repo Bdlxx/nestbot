@@ -264,7 +264,7 @@ function fieldHtml(f) {
   var ro = f.readonly
     ? '<div class="cf-help">🔒 该值由代码/默认值决定，面板只读显示，不会保存到配置文件。</div>'
     : '';
-  return '<div class="cf-field" data-field="' + esc(f.name) + '"' + (f.readonly ? ' data-readonly="1"' : '') + '>'
+  return '<div class="cf-field" data-field="' + esc(f.name) + '" data-tab="' + esc(f.tab || '基础设置') + '"' + (f.readonly ? ' data-readonly="1"' : '') + '>'
     + '<label class="cf-label">' + esc(f.label || f.name)
     + (f.required ? ' <span style="color:var(--cf-danger,#dc2626)">*</span>' : '')
     /* 类型徽标用 cf-type：`.cf-help` 要留给字段自身的说明（面板与测试都按"第一个
@@ -405,17 +405,18 @@ function applyFilter(box) {
   var inp = box.querySelector('.cf-search input');
   var q = ((inp && inp.value) || '').trim().toLowerCase();
   var only = box.classList.contains('only-changed');
+  /* data-cf-tab = 选中的顶部大类（如「基础设置」；'' = 全部）：Tab 过滤与搜索/只看已改叠加 */
+  var _tab = box.getAttribute('data-cf-tab') || '';
   Array.prototype.forEach.call(box.querySelectorAll('.cf-field'), function (f) {
     var hit = true;
+    if (_tab && (f.getAttribute('data-tab') || '') !== _tab) hit = false;
     if (q && fieldSearchText(f).indexOf(q) < 0) hit = false;
     if (only && !f.classList.contains('is-changed')) hit = false;
     f.hidden = !hit;
   });
-  /* 整组没有命中就隐藏整组；有筛选时把折叠的分组展开，否则结果藏在折叠里
-     data-cf-tab = 选中的分组索引（'' = 全部）：Tab 过滤与搜索/只看已改叠加 */
-  var _tab = box.getAttribute('data-cf-tab') || '';
-  Array.prototype.forEach.call(box.querySelectorAll('.cf-grp'), function (g, gi) {
-    g.hidden = (!!_tab && String(gi) !== _tab) || !g.querySelector('.cf-field:not([hidden])');
+  /* 整组没有命中就隐藏整组；有筛选时把折叠的分组展开，否则结果藏在折叠里 */
+  Array.prototype.forEach.call(box.querySelectorAll('.cf-grp'), function (g) {
+    g.hidden = !g.querySelector('.cf-field:not([hidden])');
   });
   if (q || only) {
     Array.prototype.forEach.call(box.querySelectorAll('.cf-grp-b.is-collapsed'), function (b) {
@@ -438,14 +439,24 @@ function buildBar(box) {
   });
   var bar = document.createElement('div');
   bar.className = 'cf-bar';
+  /* 顶部 Tab = 大类（基础设置/指令/文案模板/语音与表情/其它），不是每个 group 一个 */
+  var fields = box.querySelectorAll('.cf-field');
+  var tabs = [];
+  Array.prototype.forEach.call(fields, function (f) {
+    var t = f.getAttribute('data-tab') || '基础设置';
+    if (tabs.indexOf(t) < 0) tabs.push(t);
+  });
   var nav = '';
-  if (groups.length > 1) {
-    nav = '<div class="cf-nav" role="tablist" aria-label="配置分区">'
-      + '<button type="button" role="tab" data-goto="" class="on" title="显示全部分组">全部</button>'
-      + groups.map(function (g, i) {
-        return '<button type="button" role="tab" data-goto="' + i + '">'
-          + esc(g.getAttribute('data-grp') || '其他')
-          + '<b>' + g.querySelectorAll('.cf-field').length + '</b></button>';
+  if (tabs.length > 1) {
+    nav = '<div class="cf-nav" role="tablist" aria-label="配置大类">'
+      + '<button type="button" role="tab" data-goto="" class="on" title="显示全部配置">全部</button>'
+      + tabs.map(function (t, i) {
+        var n = 0;
+        Array.prototype.forEach.call(fields, function (f) {
+          if ((f.getAttribute('data-tab') || '基础设置') === t) n++;
+        });
+        return '<button type="button" role="tab" data-goto="' + i + '" data-tab-name="' + esc(t) + '">'
+          + esc(t) + '<b>' + n + '</b></button>';
       }).join('') + '</div>';
   }
   bar.innerHTML = nav
@@ -461,25 +472,17 @@ function buildBar(box) {
   var chips = bar.querySelectorAll('.cf-nav button');
   Array.prototype.forEach.call(chips, function (btn) {
     btn.addEventListener('click', function () {
-      var raw = btn.getAttribute('data-goto');
-      var isAll = (raw === '' || raw === null);
-      var g = isAll ? null : groups[Number(raw) | 0];
-      if (!isAll && !g) return;
+      var t = btn.getAttribute('data-tab-name') || '';
       Array.prototype.forEach.call(chips, function (b) { b.classList.remove('on'); });
       btn.classList.add('on');
-      /* Tab 过滤：选分组后只显示该组（「全部」恢复）；与搜索/只看已改叠加 */
-      if (isAll) box.removeAttribute('data-cf-tab');
-      else box.setAttribute('data-cf-tab', String(Array.prototype.indexOf.call(box.querySelectorAll('.cf-grp'), g)));
-      if (g) {
-        var body = g.querySelector('.cf-grp-b');
-        if (body && body.classList.contains('is-collapsed')) {
-          body.classList.remove('is-collapsed');
-          var h = body.previousElementSibling;
-          if (h) h.setAttribute('aria-expanded', 'true');
-        }
-      }
+      /* Tab 过滤：选大类后只显示该大类的字段（「全部」恢复）；与搜索/只看已改叠加 */
+      if (t) box.setAttribute('data-cf-tab', t); else box.removeAttribute('data-cf-tab');
       applyFilter(box);
-      if (g) g.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (t) {
+        var firstG = null;
+        Array.prototype.forEach.call(box.querySelectorAll('.cf-grp'), function (g) { if (!g.hidden && !firstG) firstG = g; });
+        if (firstG) firstG.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     });
   });
   var inp = bar.querySelector('.cf-search input');
