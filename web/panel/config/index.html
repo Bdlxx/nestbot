@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>插件配置已迁移</title>
+<meta http-equiv="refresh" content="0; url=/panel/?page=config">
+<script>
+/* 旧版独立配置页（988 行）已废弃，2026-12-25 审计 B3：
+   新的配置页在 /panel/?page=config（共用外壳）。nginx 直接静态服务 web/，
+   所以这里留一个跳转桩（Flask 侧的 /panel/config/ 也 302 到这里的目标）。
+   保留原 URL 上的 bot 等参数。 */
+(function () {
+  var q = location.search ? location.search.slice(1) + '&' : '';
+  location.replace('/panel/?' + q + 'page=config');
+})();
+</script>
+</head>
+<body>
+<p>旧版插件配置页已迁移到 <a href="/panel/?page=config">/panel/?page=config</a>。</p>
+</body>
+</html>
