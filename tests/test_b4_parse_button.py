@@ -235,9 +235,31 @@ class WatchRoutesUrlTokenTest(unittest.TestCase):
         tok = pending.put_url("https://www.bilibili.com/video/BV1xx411c7mD", group_id="123")
         pending.set_paths(tok, ["/tmp/v.mp4"])
         vp._cmd_watch({"group_id": 123, "message_type": "group"}, "看视频 " + tok)
+        for _ in range(100):                      # 现在是在后台线程发，等它跑完
+            if self.delivered:
+                break
+            time.sleep(0.02)
         self.assertEqual([], self.started)
         self.assertEqual(1, len(self.delivered))
         self.assertEqual(["/tmp/v.mp4"], self.delivered[0]["paths"])
+
+    def test_watch_does_not_block_handle_thread(self):
+        """_deliver_pending 慢（在群查询/发送）时，_cmd_watch 立刻返回。"""
+        tok = pending.put_url("https://www.bilibili.com/video/BV1xx411c7mD", group_id="123")
+        pending.set_paths(tok, ["/tmp/v.mp4"])
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_deliver(event, item):
+            started.set()
+            release.wait(2)
+
+        vp._deliver_pending = slow_deliver
+        t0 = time.time()
+        vp._cmd_watch({"group_id": 123, "message_type": "group"}, "看视频 " + tok)
+        self.assertLess(time.time() - t0, 0.5)
+        self.assertTrue(started.wait(1.0))
+        release.set()
 
     def test_unknown_token_still_replies_expired(self):
         vp._cmd_watch({"group_id": 123, "message_type": "group"}, "看视频 zzzzzzzz")
