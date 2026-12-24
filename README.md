@@ -194,18 +194,29 @@ python3 -m unittest tests.test_nestbot_embed -v    # 无需 NapCat，用 Recordi
 
 ## 📦 一键安装脚本 (`install.sh`)
 
-交互式 TUI 菜单（基于 whiptail），支持多实例独立部署。
-
-### 主菜单
+交互式 TUI 菜单（基于 whiptail）。1.1.1 起有两套菜单：
 
 ```
-1. 📦 部署新实例
-2. 🗂  实例管理
-3. 🔗 后续设置
-Q. 🚪 退出
+1. 🧩 多账号（accounts/<QQ>，推荐）— 新增账号 / 账号管理
+2. 📦 旧布局：部署独立实例（instances/<QQ>）
+3. 🗂  旧布局：实例管理
+4. 🔗 后续设置 — Web 面板 / napbot 命令
+5. 📖 使用教程
+Q. 退出
 ```
 
-### 部署新实例
+### 多账号模式（推荐）
+
+在 **git clone 的仓库目录**里 `bash 脚本/install.sh` → 选 1：
+
+- 新增账号：输入 QQ → 部署该 QQ 的 NapCat 容器 → 写 `accounts/<QQ>/config.json`（含 `PLUGINS` 白名单、`NAPCAT_CACHE_HOST`）→ 初始化 data → 生成 systemd `mybot-all.service`
+- 共享 `plugins/`：所有账号一份代码；「更新共享插件」从插件仓库拉取
+- 账号管理：账号列表 → 每个账号 状态 / 启动 / 停止 / 重启 / 热重载 / NapCat 二维码 / 日志 / 更新共享插件；
+  底层是 `脚本/accountctl.py list|status|start|stop|restart|reload [QQ]`
+- 服务：`mybot-all.service`（`main_multi.py --root <仓库>` 一个进程跑所有账号），`systemctl status|restart mybot-all`
+- 旧的 `instances/<QQ>` 逐实例布局还在（菜单 2/3）可继续用；迁移看 [docs/MULTI_ACCOUNT.md](docs/MULTI_ACCOUNT.md)
+
+### 旧布局：逐实例
 
 为每个 QQ 号创建完全独立的运行环境。输入 QQ 号作为标识，自动创建独立容器 `napcat_{QQ}` 和项目目录 `instances/{QQ}`（位于脚本目录下，以 QQ 号命名）。
 

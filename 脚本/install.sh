@@ -132,6 +132,9 @@ scan_instances() {
 # 加载实例信息
 load_instance() {
     local qq=$1 f="$INSTANCES_DIR/${qq}.sh"
+    # 1.1.1 多账号标记：默认旧逐实例布局；注册文件里 INST_MULTI=1 的走多账号（accounts/<QQ>）
+    INST_MULTI=0
+    INST_MULTI_ROOT=""
     if [ -f "$f" ]; then
         source "$f"
         return 0
@@ -162,6 +165,8 @@ INST_HTTP="$INST_HTTP"
 INST_WS="$INST_WS"
 INST_TOKEN="$INST_TOKEN"
 INST_BOT_NAME="$INST_BOT_NAME"
+INST_MULTI="${INST_MULTI:-0}"
+INST_MULTI_ROOT="${INST_MULTI_ROOT:-}"
 EOF
 }
 
@@ -686,6 +691,328 @@ EOF
     fi
 }
 
+# ───────────────────────── 1.1 多账号模式（accounts/<QQ> / main_multi.py） ─────────────────────────
+# 1.1.1 起：一个进程（main_multi.py）跑 accounts/<QQ>/ 下的所有账号，共享 plugins/。
+# 下面这套是新布局的一键部署/管理；旧的逐实例（instances/<QQ>）仍留在菜单里。
+
+MULTI_ROOT="$ROOT_DIR"                 # 代码根 = 仓库根（含 main_multi.py）
+MULTI_ACCOUNTS_DIR="$MULTI_ROOT/accounts"
+MULTI_PLUGINS_DIR="$MULTI_ROOT/plugins"
+
+multi_root_check() {
+    if [ ! -f "$MULTI_ROOT/main_multi.py" ]; then
+        tui_msg "多账号模式" "找不到 main_multi.py。\n\n多账号要在一个 git clone 的仓库里运行：\n  cd <仓库> && bash 脚本/install.sh\n\n（当前 ROOT_DIR: $MULTI_ROOT）"
+        return 1
+    fi
+    return 0
+}
+
+# 真正有 handle 的插件名（共享 plugins/ 下，每行一个）
+_multi_plugin_names() {
+    local f
+    for f in "$MULTI_PLUGINS_DIR"/*.py; do
+        [ -f "$f" ] || continue
+        grep -q '^def handle' "$f" 2>/dev/null || continue
+        basename "$f" .py
+    done
+}
+
+_multi_plugins_json() {
+    local first=1 out="[" n
+    while IFS= read -r n; do
+        [ -n "$n" ] || continue
+        if [ "$first" = "1" ]; then out+="\"$n\""; first=0; else out+=", \"$n\""; fi
+    done < <(_multi_plugin_names)
+    echo "$out]"
+}
+
+_multi_field() {
+    local qq=$1 key=$2
+    python3 - "$MULTI_ACCOUNTS_DIR/$qq/config.json" "$key" <<'PYEOF'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    v = d.get(sys.argv[2], "")
+    print(v if not isinstance(v, (list, dict)) else json.dumps(v, ensure_ascii=False))
+except Exception:
+    print("")
+PYEOF
+}
+
+_multi_write_config() {
+    local qq=$1 bot_name=$2 master_json=$3
+    local acct="$MULTI_ACCOUNTS_DIR/$qq"
+    mkdir -p "$acct/data"
+    local pj; pj=$(_multi_plugins_json)
+    cat > "$acct/config.json" <<EOF
+{
+  "_note": "${bot_name}(QQ:${qq}) 账号配置 — 单进程多账号（accounts/<QQ>）",
+  "BOT_NAME": "${bot_name}",
+  "MASTER_QQ": ${master_json},
+  "BOT_QQ": ${qq},
+  "NAPCAT_HTTP": "${INST_HTTP}",
+  "ACCESS_TOKEN": "${INST_TOKEN}",
+  "WS_URL": "${INST_WS}",
+  "NAPCAT_CACHE_HOST": "${INST_NAP_DIR}/cache/images",
+  "PLUGINS": ${pj}
+}
+EOF
+    ok "账号配置: $acct/config.json （PLUGINS: $pj）"
+}
+
+_multi_init_wordlib() {
+    local qq=$1 bot_name=$2
+    local f="$MULTI_ACCOUNTS_DIR/$qq/data/wordlib_config.json"
+    [ -f "$f" ] && return 0
+    cat > "$f" <<EOF
+{
+  "_note": "词库插件配置",
+  "commands": {
+    "add": "${bot_name}跟我学",
+    "delete": "${bot_name}忘掉",
+    "query": "${bot_name}回忆一下",
+    "encode": "转码",
+    "sign1": "签到",
+    "sign2": "${bot_name}签到",
+    "nickname": "${bot_name}以后叫我",
+    "rank": "签到排行",
+    "praise1": "${bot_name}赞我",
+    "add_fuzzy": "添加模糊词条",
+    "enable": "开启词库",
+    "disable": "关闭词库"
+  },
+  "settings": { "enabled": true, "favor_add_max": 3, "favor_minus_max": 2, "nickname_need_favor": 10, "rank_top_n": 10, "praise_count": 10, "encode_timeout": 300 },
+  "admins": []
+}
+EOF
+    ok "wordlib_config.json 已初始化"
+}
+
+# systemd 服务：mybot-all = main_multi.py 一个进程跑所有账号
+multi_install_service() {
+    local unit="/etc/systemd/system/mybot-all.service"
+    local pybin; pybin=$(command -v python3)
+    cat > "$unit" <<EOF
+[Unit]
+Description=NestBot 单进程多账号（mybot-all）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=$MULTI_ROOT
+ExecStart=$pybin $MULTI_ROOT/main_multi.py --root $MULTI_ROOT
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+Environment=ASTERCORE_HOME=$MULTI_ROOT
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload 2>/dev/null
+    systemctl enable mybot-all.service >/dev/null 2>&1
+    ok "systemd: mybot-all（单进程跑所有账号）"
+}
+
+multi_deploy_account() {
+    multi_root_check || return 1
+    title "📦 多账号 — 新增账号"
+
+    local qq
+    qq=$(tui_input "账号 QQ" "输入机器人 QQ 号\n（会建 accounts/<QQ>/，并部署独立 NapCat 容器）" "") || return
+    while [[ -z "$qq" || ! "$qq" =~ ^[0-9]+$ ]]; do
+        tui_msg "输入错误" "QQ 号必须为纯数字"
+        qq=$(tui_input "账号 QQ" "请输入机器人 QQ 号" "") || return
+    done
+
+    local acct="$MULTI_ACCOUNTS_DIR/$qq"
+    if [ -f "$acct/config.json" ]; then
+        tui_yesno "账号已存在" "账号 $qq 已存在：\n$acct\n\n是否重新配置？（旧数据保留）" || return 0
+    fi
+
+    # 环境
+    title "🔍 环境检测"
+    local all_ok=true
+    command -v docker >/dev/null 2>&1 || { err "Docker 未安装"; all_ok=false; }
+    command -v python3 >/dev/null 2>&1 || { err "Python3 未安装"; all_ok=false; }
+    command -v git >/dev/null 2>&1 || { err "git 未安装"; all_ok=false; }
+    $all_ok || { tui_msg "环境缺失" "请先安装缺失组件"; return 1; }
+
+    # 依赖
+    info "安装 Python 依赖..."
+    local req_file="$MULTI_ROOT/requirements.txt"
+    if [ -f "$req_file" ]; then
+        pip3 install -q -r "$req_file" 2>/dev/null && ok "Python 依赖就绪" || warn "pip3 install 失败，可稍后手动安装"
+    fi
+
+    # 共享插件（所有账号共用一份 plugins/）
+    install_plugins "$MULTI_ROOT" || warn "插件安装失败（可稍后在「更新共享插件」里重试）"
+
+    # NapCat 容器（复用旧的按 QQ 部署函数：设置 INST_* 变量）
+    deploy_napcat_for_instance "$qq" || return 1
+
+    # 机器人昵称 / 主人 QQ
+    local bot_name master_qq
+    bot_name=$(tui_input "机器人昵称" "输入机器人昵称" "Bot_${qq}") || return
+    while :; do
+        master_qq=$(tui_input "主人 QQ" "输入主人 QQ 号（可多个，逗号分隔，必填）" "") || return
+        [ -n "$master_qq" ] && break
+        tui_msg "提示" "主人 QQ 不能为空，请重新输入"
+    done
+    local master_qq_list
+    if echo "$master_qq" | grep -q ","; then
+        master_qq_list="["
+        local first=true q
+        for q in $(echo "$master_qq" | tr ',' ' '); do
+            q=$(echo "$q" | xargs)
+            $first && master_qq_list+="\"$q\"" && first=false || master_qq_list+=", \"$q\""
+        done
+        master_qq_list+="]"
+    else
+        master_qq_list="[\"$master_qq\"]"
+    fi
+
+    # 标记为多账号 + 写账号配置
+    INST_MULTI=1
+    INST_MULTI_ROOT="$MULTI_ROOT"
+    INST_PROJECT_DIR="$acct"
+    INST_BOT_NAME="$bot_name"
+    save_instance "$qq"
+
+    _multi_write_config "$qq" "$bot_name" "$master_qq_list"
+    _multi_init_wordlib "$qq" "$bot_name"
+
+    multi_install_service
+
+    # 启动（可选）
+    if tui_yesno "启动" "现在启动 mybot-all（单进程跑所有账号）吗？\n\n账号需先在 NapCat 扫码登录 QQ。"; then
+        systemctl restart mybot-all.service 2>&1 | tail -3
+        sleep 2
+        systemctl is-active mybot-all >/dev/null 2>&1 && ok "mybot-all 已启动" || warn "没起来，用「服务状态 / 服务日志」看原因"
+    fi
+
+    sep
+    ok "账号 $qq 部署完成！"
+    info "账号目录: $acct"
+    info "共享插件: $MULTI_PLUGINS_DIR"
+    info "systemd: mybot-all.service"
+    info "下一步："
+    info "  1. 启动 NapCat 容器并扫码登录（账号列表 → 该账号 → NapCat 二维码）"
+    info "  2. 面板「群聊管理」给群打开插件开关（默认全关）"
+    tui_msg "部署完成" "账号 $qq 已加入多账号部署。\n\n目录: $acct\n服务: mybot-all（systemctl status mybot-all）\n\n可在「多账号 → 账号列表」里管理。"
+}
+
+multi_accounts_menu() {
+    multi_root_check || return 1
+    while true; do
+        local choice
+        choice=$(tui_menu "🧩 多账号 — accounts/<QQ>" \
+            "代码根: $MULTI_ROOT\n账号目录: accounts/<QQ>（共享 plugins/）\n服务: mybot-all（main_multi.py 一个进程跑所有账号）\n\n请选择：" \
+            "1" "📦 新增账号 — 部署 NapCat + accounts/<QQ> 配置" \
+            "2" "📋 账号列表 / 账号管理" \
+            "3" "▶️  启动 mybot-all" \
+            "4" "⏹  停止 mybot-all" \
+            "5" "🔄 重启 mybot-all" \
+            "6" "📊 服务状态" \
+            "7" "🔌 更新共享插件（之后重启 mybot-all）" \
+            "8" "🧾 服务日志（journalctl）" \
+            "R" "🔙 返回") || return
+        case "$choice" in
+            1) multi_deploy_account ;;
+            2) multi_list_accounts ;;
+            3) systemctl start mybot-all.service 2>&1 | tail -3; read -p "按回车继续..." ;;
+            4) systemctl stop mybot-all.service 2>&1 | tail -3; read -p "按回车继续..." ;;
+            5) systemctl restart mybot-all.service 2>&1 | tail -3; read -p "按回车继续..." ;;
+            6) systemctl status mybot-all.service --no-pager -l | head -30; read -p "按回车继续..." ;;
+            7) install_plugins "$MULTI_ROOT"; read -p "按回车继续..." ;;
+            8) journalctl -u mybot-all.service -n 80 --no-pager; read -p "按回车继续..." ;;
+            R|*) return ;;
+        esac
+    done
+}
+
+multi_list_accounts() {
+    local qqs=() f
+    for f in "$MULTI_ACCOUNTS_DIR"/*/config.json; do
+        [ -f "$f" ] || continue
+        qqs+=("$(basename "$(dirname "$f")")")
+    done
+    if [ ${#qqs[@]} -eq 0 ]; then
+        tui_msg "账号列表" "还没有账号。\n请选择「新增账号」部署第一个。"
+        return
+    fi
+    local items=() qq nm
+    for qq in "${qqs[@]}"; do
+        nm=$(_multi_field "$qq" BOT_NAME)
+        items+=("$qq" "QQ:$qq  ${nm}")
+    done
+    items+=("R" "🔙 返回")
+    local sel
+    sel=$(tui_menu "📋 账号列表（${#qqs[@]} 个）" "选择账号查看/管理：" "${items[@]}") || return
+    [[ "$sel" == "R" || -z "$sel" ]] && return
+    multi_account_action "$sel"
+}
+
+multi_account_action() {
+    local qq=$1
+    local acct="$MULTI_ACCOUNTS_DIR/$qq"
+    while true; do
+        local choice
+        choice=$(tui_menu "账号 $qq" \
+            "账号: $qq\n目录: $acct\n\n选择操作：" \
+            "1" "📊 状态（accountctl status）" \
+            "2" "▶️  启动账号（accountctl start）" \
+            "3" "⏹  停止账号" \
+            "4" "🔄 重启账号" \
+            "5" "🔁 热重载配置（reload）" \
+            "6" "📱 NapCat 二维码" \
+            "7" "🐱 NapCat 容器 启/停/重启" \
+            "8" "📋 日志（journalctl mybot-all）" \
+            "9" "🔌 更新共享插件" \
+            "R" "🔙 返回") || return
+        case "$choice" in
+            1) python3 "$ROOT_DIR/脚本/accountctl.py" status "$qq" 2>&1 | head -40; read -p "按回车继续..." ;;
+            2) python3 "$ROOT_DIR/脚本/accountctl.py" start "$qq" 2>&1 | head -20; read -p "按回车继续..." ;;
+            3) python3 "$ROOT_DIR/脚本/accountctl.py" stop "$qq" 2>&1 | head -20; read -p "按回车继续..." ;;
+            4) python3 "$ROOT_DIR/脚本/accountctl.py" restart "$qq" 2>&1 | head -20; read -p "按回车继续..." ;;
+            5) python3 "$ROOT_DIR/脚本/accountctl.py" reload "$qq" 2>&1 | head -20; read -p "按回车继续..." ;;
+            6)
+                title "📱 登录二维码 — $qq"
+                local qr_file="/tmp/napcat_qr_${qq}.png"
+                docker exec "napcat_${qq}" cat /app/napcat/cache/qrcode.png 2>/dev/null > "$qr_file"
+                if [ -s "$qr_file" ]; then
+                    info "二维码已保存: $qr_file"
+                    command -v chafa &>/dev/null && chafa "$qr_file" 2>/dev/null
+                    command -v img2txt &>/dev/null && img2txt "$qr_file" 2>/dev/null
+                    echo "或用浏览器打开 NapCat WebUI 扫码"
+                    echo "  http://<IP>:$(docker port napcat_${qq} 2>/dev/null | grep 6099 | head -1 | grep -oP '\d+$' || echo 6099)"
+                else
+                    err "暂未生成二维码（NapCat 可能未就绪）"
+                    docker logs "napcat_${qq}" --tail 5 2>&1
+                fi
+                read -p "按回车继续..."
+                ;;
+            7)
+                local nc
+                nc=$(tui_menu "NapCat 容器 napcat_${qq}" "选择操作：" \
+                    "1" "▶️  启动容器" "2" "⏹  停止容器" "3" "🔄 重启容器" "R" "返回") || continue
+                case "$nc" in
+                    1) docker start "napcat_${qq}" 2>&1 | tail -2 ;;
+                    2) docker stop "napcat_${qq}" 2>&1 | tail -2 ;;
+                    3) docker restart "napcat_${qq}" 2>&1 | tail -2 ;;
+                esac
+                read -p "按回车继续..."
+                ;;
+            8) journalctl -u mybot-all.service -n 80 --no-pager; read -p "按回车继续..." ;;
+            9) install_plugins "$MULTI_ROOT"; read -p "按回车继续..." ;;
+            R|*) return ;;
+        esac
+    done
+}
+
 # ───────────────────────── 2. 实例管理 ─────────────────────────
 
 instance_management() {
@@ -703,7 +1030,12 @@ instance_management() {
         for qq in "${qqs[@]}"; do
             local status="?"
             docker ps --format '{{.Names}}' 2>/dev/null | grep -q "napcat_${qq}" && status="容器✔" || status="容器✗"
-            screen -list 2>/dev/null | grep -q "bot_${qq}" && status+=" Bot✔" || status+=" Bot✗"
+            load_instance "$qq"
+            if [ "${INST_MULTI:-0}" == "1" ]; then
+                systemctl is-active mybot-all >/dev/null 2>&1 && status+=" 多账号Bot✔" || status+=" 多账号Bot✗"
+            else
+                screen -list 2>/dev/null | grep -q "bot_${qq}" && status+=" Bot✔" || status+=" Bot✗"
+            fi
             menu_items+=("$qq" "QQ:$qq  ${status}")
         done
         menu_items+=("R" "🔙 返回主菜单")
@@ -723,6 +1055,11 @@ instance_management() {
 instance_action() {
     local qq=$1
     load_instance "$qq"
+
+    if [ "${INST_MULTI:-0}" == "1" ]; then
+        multi_account_action "$qq"
+        return
+    fi
 
     while true; do
         local container_status="✗ 未创建"; local bot_status="✗ 未运行"
@@ -998,19 +1335,21 @@ PYEOF
 main_menu() {
     while true; do
         local choice
-        choice=$(tui_menu "NapCat WordLib Bot v$SCRIPT_VERSION" \
-            "欢迎使用一键安装部署脚本！\n请选择操作：" \
-            "1" "📦 部署新实例 — 为某个QQ号部署独立的NapCat+Bot" \
-            "2" "🗂  实例管理 — 查看/管理已部署的实例" \
-            "3" "🔗 后续设置 — Web面板/napbot命令" \
-            "4" "📖 使用教程 — 查看 USAGE.md 完整教程" \
+        choice=$(tui_menu "NestBot v$SCRIPT_VERSION" \
+            "NestBot 一键安装部署脚本 — 请选择操作：" \
+            "1" "🧩 多账号（accounts/<QQ>，推荐）— 新增账号 / 账号管理" \
+            "2" "📦 旧布局：部署独立实例（instances/<QQ>）" \
+            "3" "🗂  旧布局：实例管理" \
+            "4" "🔗 后续设置 — Web面板/napbot命令" \
+            "5" "📖 使用教程 — 查看 USAGE.md 完整教程" \
             "Q" "🚪 退出") || { clear; exit 0; }
 
         case "$choice" in
-            1) deploy_new_instance ;;
-            2) instance_management ;;
-            3) post_setup ;;
-            4) show_usage ;;
+            1) multi_accounts_menu ;;
+            2) deploy_new_instance ;;
+            3) instance_management ;;
+            4) post_setup ;;
+            5) show_usage ;;
             Q|q|"") clear; echo "bye~"; exit 0 ;;
         esac
     done

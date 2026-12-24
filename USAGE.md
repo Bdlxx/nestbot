@@ -9,6 +9,9 @@
 > - Windows 一键启动 → [docs/WINDOWS.md](docs/WINDOWS.md)
 > - 单进程多账号（`accounts/<QQ>` 布局）→ [docs/MULTI_ACCOUNT.md](docs/MULTI_ACCOUNT.md)
 
+> **1.1.1 起安装脚本也有多账号模式**：主菜单选 **1 多账号** → 「新增账号」= `accounts/<QQ>` + 共享 `plugins/` +
+> `main_multi.py` + systemd `mybot-all.service`（其它菜单还是旧逐实例 `instances/<QQ>`）。详见 [docs/MULTI_ACCOUNT.md](docs/MULTI_ACCOUNT.md)。
+
 ---
 
 ## 📋 目录
