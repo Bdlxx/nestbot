@@ -404,7 +404,11 @@ from utils.command_registry import CommandRegistry
 from utils.textcmd import command_text
 
 # ========== 配置 ==========
-DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
+try:
+    from utils.paths import data_dir as _pd_data_dir
+    DATA_DIR = _pd_data_dir()
+except Exception:
+    DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 
 WORD_DATA_FILE = os.path.join(DATA_DIR, "wordlib_data.json")
@@ -414,7 +418,7 @@ MASTER_QQ = get_master_qq()
 BOT_QQ = get_bot_qq()
 
 # ========== 配置加载（从 data/wordlib_messages.json）==========
-_CFG_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "wordlib_config.json")
+_CFG_FILE = os.path.join(DATA_DIR, "wordlib_config.json")
 _CFG = {}
 _CFG_OK = False   # 上次读取是否成功；失败时禁止写盘，避免把坏文件覆盖成"只剩 command_labels"的空壳
 

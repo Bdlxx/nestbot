@@ -11,7 +11,10 @@ def home_dir():
     acct = current_account_optional()
     if acct is not None:
         return os.path.dirname(acct.root)      # <root>（accounts/ 的上一级）
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    d = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if os.path.isfile(os.path.join(d, "config.json")):
+        return os.path.dirname(d)              # 旧单实例：实例目录的上一级 = repo root
+    return d
 
 
 def instance_dir():

@@ -238,8 +238,13 @@ __config_schema__ = {
 PLUGIN = "B站推送"
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+try:
+    from utils.paths import data_dir as _pd_data_dir
+    _PD_DATA_DIR = _pd_data_dir()
+except Exception:
+    _PD_DATA_DIR = os.path.join(_ROOT, "data")
 # 数据目录可注入（单测/排障时指到临时目录，别碰线上实例的 data/）
-_DATA_DIR = os.environ.get("HARUKA_DATA_DIR") or os.path.join(_ROOT, "data")
+_DATA_DIR = os.environ.get("HARUKA_DATA_DIR") or _PD_DATA_DIR
 _CFG_FILE = os.path.join(_DATA_DIR, "haruka_config.json")
 _DATA_FILE = os.path.join(_DATA_DIR, "haruka_data.json")
 
@@ -736,8 +741,12 @@ class _BiliClient:
     @staticmethod
     def _shared_cookie() -> dict:
         """共享 cookie 池里的 B站登录态（与视频解析同一份，扫码登录都写这里）。"""
-        repo = os.environ.get("ASTERCORE_HOME") or os.path.dirname(os.path.dirname(
-            os.path.dirname(os.path.abspath(__file__))))
+        try:
+            from utils.paths import home_dir as _pd_home_dir
+            _repo_default = _pd_home_dir()
+        except Exception:
+            _repo_default = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        repo = os.environ.get("ASTERCORE_HOME") or _repo_default
         path = os.path.join(repo, "data", "cookies", "bilibili_credential.json")
         try:
             with open(path, encoding="utf-8") as f:
@@ -1336,8 +1345,12 @@ def _official_group_ids() -> set:
         return cache["ids"]
     ids = set()
     try:
-        inst = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        path = os.path.join(inst, "data", "qq_bindings.json")
+        try:
+            from utils.paths import data_dir as _pd_data_dir2
+            path = os.path.join(_pd_data_dir2(), "qq_bindings.json")
+        except Exception:
+            inst = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            path = os.path.join(inst, "data", "qq_bindings.json")
         with open(path, encoding="utf-8") as fh:
             d = json.load(fh) or {}
         for _oid, g in (d.get("groups") or {}).items():
