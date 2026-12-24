@@ -7,7 +7,7 @@
 
 # ───────────────────────── 配置区 ─────────────────────────
 SCRIPT_NAME="NestBot"
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.1.1"
 NAPCAT_IMAGE="docker.xuanyuan.me/mlikiowa/napcat-docker:latest"
 GIT_REPO="https://github.com/Bdlxx/nestbot.git"
 PLUGIN_REPO="https://github.com/Bdlxx/nestbot-Plugins.git"

@@ -567,7 +567,7 @@ CHANGELOG 必须按以下固定顺序组织：
 | 守则要求 | 仓库现状（2026-12-04） | 状态 |
 |---|---|---|
 | PyPI 包 `nestbot` + extras `onebot` / `qq-official` / `all` | 无 `pyproject.toml` / `setup.py`，未打包 | ❌ 未落地 |
-| 版本号按 `0.4.0` 起 | `README.md` 与 `脚本/install.sh` 均为 **1.1.0** | ⚠️ 冲突（见附 D） |
+| 版本号按 `0.4.0` 起 | `README.md` 与 `脚本/install.sh` 均为 **1.1.1** | ⚠️ 冲突（见附 D） |
 | 三产物自建 Docker 镜像 | 只依赖 NapCat 官方镜像，无自建镜像 | ❌ 未落地 |
 | Release workflow（wheel/sdist/3 镜像/checksums/3 配置 zip） | 本副本无 `.github/`；发布靠手工脚本 | ❌ 未落地 |
 | 公开发版 CHANGELOG（§7 结构） | 无公开 CHANGELOG | ❌ 未落地 |
@@ -598,14 +598,14 @@ CHANGELOG 必须按以下固定顺序组织：
 ## 附 D. 版本基线冲突（需拍板）
 
 - 守则：`nestbot==0.4.0` 起，0.x 阶段允许破坏性变更。
-- 仓库：README / `install.sh` / Release 页均为 **1.1.0**。
+- 仓库：README / `install.sh` / Release 页均为 **1.1.1**。
 
 两者不可能同时成立。三种解释，需选一个：
 
 | 选项 | 含义 | 代价 |
 |---|---|---|
-| A | 守则面向规划中的 `nestbot` PyPI 包（新线从 0.4.0 起），现有 1.1.0 脚本部署线继续独立 | 需要两套版本号并存，必须写清"哪条线对外" |
-| B | 现有仓库重编号到 0.4.x | 改 README / install.sh / Release 页 / 历史 tag，且 1.1.0 用户升级语义要重新解释 |
+| A | 守则面向规划中的 `nestbot` PyPI 包（新线从 0.4.0 起），现有 1.1.1 脚本部署线继续独立 | 需要两套版本号并存，必须写清"哪条线对外" |
+| B | 现有仓库重编号到 0.4.x | 改 README / install.sh / Release 页 / 历史 tag，且 1.1.1 用户升级语义要重新解释 |
 | C | 守则的 0.4.0 是笔误，从 1.1.x 起适用 | 第六章整体失效（已在 1.0 之后，0.x 条款不适用） |
 
 **在拍板前，本守则只作为目标态参考，不作为当前发版依据**；现行发版仍按 `private/docs/OPS.md` 的部署流程走。

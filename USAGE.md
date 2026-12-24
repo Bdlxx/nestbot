@@ -5,6 +5,10 @@
 
 > 在线查看：[GitHub](https://github.com/Bdlxx/nestbot/blob/master/USAGE.md)
 
+> **v1.1.1 说明**：本文是 Linux 上 `脚本/install.sh` 的**逐实例**（`instances/<QQ>`）教程。
+> - Windows 一键启动 → [docs/WINDOWS.md](docs/WINDOWS.md)
+> - 单进程多账号（`accounts/<QQ>` 布局）→ [docs/MULTI_ACCOUNT.md](docs/MULTI_ACCOUNT.md)
+
 ---
 
 ## 📋 目录

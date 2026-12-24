@@ -1,6 +1,6 @@
 # NestBot
 
-📦 基于 OneBot v11 的**可扩展 QQ 机器人框架**，预装 WordLib 词库插件 | [v1.1.0 发布说明](https://github.com/Bdlxx/nestbot/releases/tag/v1.1.0)
+📦 基于 OneBot v11 的**可扩展 QQ 机器人框架**，预装 WordLib 词库插件 | [v1.1.1 发布说明](https://github.com/Bdlxx/nestbot/releases/tag/v1.1.1)
 
 > **仓库改名（阶段 0）**：对外显示名 **NestBot**；两个仓库已改名为
 > `Bdlxx/nestbot`（主仓）与 `Bdlxx/nestbot-Plugins`（插件仓），旧链接由 GitHub 自动重定向。
@@ -38,6 +38,26 @@ NapCat 用本仓库 Release 里的 [Windows 自包含包](https://github.com/Bdl
 
 ---
 
+## 🧩 单进程多账号（`accounts/<QQ>`）
+
+一个进程跑多个账号（当前线上部署方式）：
+
+```
+<root>/
+├── main_multi.py              # 入口：python3 main_multi.py [--root DIR] [--accounts QQ ...]
+├── accounts/<QQ>/{config.json,data/[,venv/]}
+├── plugins/                   # 共享插件（所有账号共用一份代码）
+├── data/account_ctl.sock      # 账号级控制口（Windows 自动改 127.0.0.1 端口 + .port 文件）
+└── ops/systemd/mybot-all.service
+```
+
+- `config.json` 的 **`PLUGINS`** 白名单决定该账号加载哪些插件（缺省 = `plugins/` 下全部）；`RETIRED: true` 面板跳过
+- 账号级启停：`python3 脚本/accountctl.py list|status|start|stop|restart|reload|reload_all [QQ]`
+- 旧「一个账号一个实例目录」布局迁移：`python3 脚本/migrate_multi_accounts.py [--apply] [--cleanup]`
+- 详见 **[docs/MULTI_ACCOUNT.md](docs/MULTI_ACCOUNT.md)**
+
+---
+
 ## 🚀 快速开始
 
 从零部署一个机器人实例的完整流程（环境准备 → 部署 → 扫码登录 → 启动 → 开启插件 → Web 面板），
@@ -58,6 +78,7 @@ bash <(curl -s https://raw.githubusercontent.com/Bdlxx/nestbot/master/install.sh
 ## 📋 目录
 
 - [🚀 快速开始](#-快速开始)
+- [🧩 单进程多账号](docs/MULTI_ACCOUNT.md)
 - [🪟 Windows 一键启动](docs/WINDOWS.md)
 - [📖 使用教程 (USAGE.md)](USAGE.md)
 - [🔌 支持的协议](#-支持的协议)
@@ -201,34 +222,34 @@ Q. 🚪 退出
 
 ## 🌐 Web 管理面板
 
-基于 Flask，仿 Guoba-Plugin 风格，浅色/深色双主题。
+基于 Flask，浅色 / 深色双主题。
 
 | 页面 | 功能 |
 |------|------|
+| 🗂️ **账号总览** | 多账号卡片：运行状态、启停 / 重启（含「全部重启」）、每账号快捷入口 |
 | 📊 **仪表盘** | Bot / NapCat 状态指标卡，快捷操作，系统信息 |
 | 🛠️ **运行管理** | Bot 启停，NapCat 二维码查看 |
-| ⚙️ **插件配置** | 显示所有已安装插件列表，中英文名显示，表单配置 |
-| 👥 **群组开关** | 表格化开关矩阵（行=群号×列=插件名），全选批量操作 |
+| ⚙️ **插件配置** | 插件列表 + 表单配置；**顶部按大类 Tab**（基础设置 / 指令 / 文案模板 / 语音与表情 / 其它），按分组成员折叠；「📖 插件详情」读插件 README |
+| 👥 **群聊管理** | 表格化开关矩阵（行=群号 × 列=插件名），全选批量操作 |
+| 🗄️ **消息库** | 消息记录检索 |
 | 📋 **运行日志** | 彩色日志查看器 |
+| ⚙️ **设置** | 面板设置 |
 
 ### 启动
 
 ```bash
-# 默认 http://127.0.0.1:8080
-python web/api.py
-
-# 公网访问
-python web/api.py --host 0.0.0.0 --port 8080
-
-# 单实例模式
-python web/api.py --bot-dir instances/123456 --bot-name Bot --bot-qq 123456789
+python web/api.py                                  # 默认 http://127.0.0.1:8080
+python web/api.py --host 0.0.0.0 --port 8080       # 公网访问
 ```
+
+Windows：双击根目录的 `start.bat`（见 [docs/WINDOWS.md](docs/WINDOWS.md)）。
 
 ### 安全
 
-- MD5 密码存储，登录限流（5 次失败冻结 15 分钟）
-- CSRF 防护，会话 24 小时过期
-- 密码管理：`bash set_password.sh <名称> <密码>`
+- 面板口令 **PBKDF2-HMAC-SHA256** 哈希存储（旧明文 / MD5 条目登录成功时自动升级）；登录限流
+- CSRF 防护；会话 24 小时过期
+- 密码管理：`bash 脚本/set_password.sh <名称> <密码>`
+- 鉴权配置：Linux `/etc/mybot-panel/config.json`；Windows `<root>/data/panel_auth.json`（`NESTBOT_PANEL_CONFIG` 可覆盖）
 
 ---
 
@@ -353,53 +374,50 @@ WebUI 自动识别 `commands`（文本）、`settings`（开关/数字）、`mes
 > 命令和回复模板可在 `data/wordlib_config.json` 自定义。
 > 变量参考详见 [VARIABLES.md](VARIABLES.md)。
 
-### 插件仓库插件（install.sh 自动安装）
+### 插件仓库插件（[nestbot-Plugins](https://github.com/Bdlxx/nestbot-Plugins)）
 
-以下插件由 [nestbot-Plugins](https://github.com/Bdlxx/nestbot-Plugins) 提供，
-部署实例时 `install.sh` 自动拉取；更新用「实例管理 → 更新插件」：
+以下插件由插件仓库提供，部署时自动拉取到 `plugins/`；每个插件有一份 README
+（`docs/plugins/<name>.md`，面板「插件详情」直接读它）。
 
 | 插件 | 功能 |
 |------|------|
-| **结婚插件** (marry) | 群内每日结婚/离婚系统，支持成功率和冷却配置 |
-| **JM下载** (jm_downloader) | `jm <车号>` 下载禁漫本子并合并为 PDF 分享；`jm详情 <车号>` 查看元信息；自动更新 jmcomic 库（配合 `jm_worker.py` 子进程） |
-| **伪人插件** (pseudo_persona) | AI 对话回复，支持 GLM 和 Gemini 双模型切换 |
-| **视频解析** (video_parser) | 自动检测群内视频链接并解析去水印，支持抖音、哔哩哔哩、快手、小红书、TikTok |
+| **B站推送** (haruka) | HarukaBot 移植版：B站 UP 主动态 / 开播 / 下播推送到群（关注管理、@全体、权限） |
+| **音乐解析** (music_parser) | 点歌：网易云 / QQ音乐 / 酷狗搜索 → 列表卡片 → QQ 音乐卡片 / 语音 |
+| **AI 对话** (pseudo_persona) | 普通 + 伪人模式、多模型、识图、分群记忆、语音、表情包 |
+| **视频解析** (video_parser) | 16 平台视频 / 图文解析去水印 |
+| **JM下载** (jm_downloader) | `jm <车号>` 下载禁漫本子并合并 PDF；`jm详情` 看元信息；自动更新 jmcomic 库 |
+| **结婚插件** (marry) | 群内每日结婚 / 离婚系统 |
 
-> 新插件开发完成后 push 到插件仓库，即可通过「更新插件」分发到所有实例。
+> 插件文档目录：[docs/plugins](https://github.com/Bdlxx/nestbot-Plugins/tree/main/docs/plugins)
 
 ---
 
 ## 📁 项目结构
 
 ```
-├── install.sh              # 一键安装管理脚本（含插件仓库拉取）
-├── set_password.sh         # Web面板密码管理工具
-├── watchdog.py             # 看门狗进程（监听「重启」命令）
-├── main.py                 # SDK 框架入口（OneBot v11 / NapCat）
-├── qqbot_main.py           # QQ 开放平台官方机器人实例入口（不使用 NapCat）
-├── platforms/              # 平台接入层（qq_official：官方 WS/REST + OneBot 形状转换）
-├── config.json             # 机器人配置（gitignored）
-├── plugins/                # 插件目录（动态加载）
-│   ├── wordlib.py          # 词库插件（内置）
-│   └── README.md           # 插件说明（其余插件由 install.sh 从插件仓库拉取）
-├── utils/                  # SDK 工具库
-│   ├── api.py              # 消息发送 / 合并转发 / HTTP API
-│   ├── config.py           # 配置读取
-│   ├── ws.py               # WebSocket 全局引用
-│   ├── http_client.py      # HTTP 客户端封装
-│   ├── plugin_toggle.py    # 分群开关 + 插件元数据（自动扫描插件目录）
-│   └── command_table.py    # 命令表生成
-├── nestbot/                # 新增：核心抽象 + 内置 NoneBot 运行时（阶段 1/2）
-│   ├── events.py           # NestEvent（统一内部事件）
-│   ├── transport.py        # 统一发送接口 send_message
-│   ├── adapters/           # 协议适配器注册表（当前 OneBot v11）
-│   └── runtime.py          # 后台事件循环 + 线程安全注入
-├── requirements.txt        # 依赖（含 nonebot2 / nonebot-adapter-onebot）
-├── nonebot_plugins/        # 实例里的 NoneBot 插件目录（install.sh 自动创建）
+├── main_multi.py           # 单进程多账号入口（accounts/<QQ>，当前线上部署）
+├── main.py                 # 单实例入口（旧 instances/<QQ> 布局 / 回滚）
+├── qqbot_main.py           # QQ 开放平台官方机器人入口
+├── app/                    # 账号管理 + 事件管线（account_manager / event_pipeline）
+├── core/                   # 消息库等核心
+├── delivery/               # 发送路由（双 transport）
+├── transports/             # NapCat（OneBot v11）等传输
+├── platforms/              # qq_official：官方 WS/REST + OneBot 形状转换
+├── nestbot/                # 新核心抽象 + 内置 NoneBot 运行时
+├── utils/                  # 插件 SDK 工具库（api/config/log/plugin_toggle/…）
+├── web/                    # Web 管理面板（Flask :8080）
+│   └── panel/              # 面板前端（panel.js/css、cfg_form.js/css）
+├── plugins/                # 共享插件目录
+├── accounts/               # 多账号：accounts/<QQ>/{config.json,data,venv}（gitignored）
+├── docs/                   # WINDOWS.md / MULTI_ACCOUNT.md / VERSIONING.md …
+├── 脚本/                   # install.sh / updater.py / accountctl.py / migrate_multi_accounts.py / deploy_code.py …
+├── ops/systemd/            # mybot-all.service 等
 ├── templates/              # NapCat 配置模板
-├── web/                    # Web 管理面板（Flask, 8080）
-├── data/                   # 运行数据（gitignored）
-├── README.md
-├── VARIABLES.md            # 变量参考
-└── CLAUDE.md               # 开发指引
+├── tests/                  # 测试
+├── start.bat               # Windows 一键启动入口（→ 脚本/windows_start.py）
+├── requirements.txt
+└── README.md · USAGE.md · VARIABLES.md
 ```
+
+> 旧「一个账号一个实例目录」布局：`instances/<QQ>/`（`install.sh` 部署）、`/root/mybot_<QQ>`。
+> 迁移到多账号布局：见 [docs/MULTI_ACCOUNT.md](docs/MULTI_ACCOUNT.md)。
