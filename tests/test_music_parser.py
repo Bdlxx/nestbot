@@ -590,7 +590,7 @@ class SchemaTest(unittest.TestCase):
         self.assertEqual("standard", s["quality"])
         self.assertIs(True, s["send_card"])
         self.assertNotIn("send_voice", s)          # 点歌选不再自动发语音，语音由「语音」按钮单独发
-        self.assertEqual(30, s["voice_seconds"])
+        self.assertEqual(0, s["voice_seconds"])      # 0=整首（默认发完整音频）
         self.assertEqual("点歌", mp.DEFAULT_CONFIG["commands"]["search"])
         self.assertEqual("开启点歌", mp.DEFAULT_CONFIG["commands"]["enable"])
         self.assertEqual("关闭点歌", mp.DEFAULT_CONFIG["commands"]["disable"])
@@ -608,9 +608,11 @@ class SchemaTest(unittest.TestCase):
         self.assertEqual("点歌语音", mp.DEFAULT_CONFIG["commands"]["voice_prefix"])
 
     def test_voice_seconds_allows_long_voice(self):
-        # 2026-12-25 实测：官方 90s 语音上传成功（不是 60s 上限）；mp3 后上限提到 300
+        # 2026-12-25 实测：官方 90s 语音上传成功（不是 60s 上限）；默认 0=整首，最大 3600
         f = mp.__config_schema__["setting_voice_seconds"]
-        self.assertGreaterEqual(f["max"], 300)
+        self.assertEqual(0, f["default"])
+        self.assertEqual(0, f["min"])
+        self.assertGreaterEqual(f["max"], 3600)
 
 
 class DownloadTest(_Base):
