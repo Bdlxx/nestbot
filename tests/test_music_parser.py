@@ -9,6 +9,7 @@ import copy
 import os
 import re
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -212,6 +213,60 @@ class MultiPrefixTest(_Base):
         for w in ("QQ音乐点歌", "QQ点歌", "qq点歌", "qq音乐点歌"):
             self.assertIn(w, kw)
         self.assertEqual(["a", "b"], mp._cmdwords("nope", "a|b"))
+
+
+class AsyncIsolationTest(_Base):
+    def test_handle_does_not_wait_for_search_network(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow(path, params):
+            started.set()
+            release.wait(3)
+            return {"code": 200, "data": ITEMS}
+
+        mp._api_get = slow
+        t0 = time.time()
+        self.assertTrue(mp.handle(_ev("点歌 晴天")))
+        elapsed = time.time() - t0
+        self.assertLess(elapsed, 0.3)             # handle 立刻返回，不等网络
+        self.assertTrue(started.wait(1.0))         # 后台线程在跑
+        release.set()
+        for _ in range(60):
+            if mp._SESSIONS:
+                break
+            time.sleep(0.05)
+        self.assertTrue(mp._SESSIONS)               # 后台搜索完成后列表写好
+
+    def test_handle_does_not_wait_for_voice_send(self):
+        sess = self._search()
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_voice(event, detail):
+            started.set()
+            release.wait(3)
+            return True
+
+        with mock.patch.object(mp, "_send_voice", side_effect=slow_voice):
+            t0 = time.time()
+            self.assertTrue(mp.handle(_ev("点歌语音 1")))
+            self.assertLess(time.time() - t0, 0.3)
+            self.assertTrue(started.wait(1.0))
+            release.set()
+            time.sleep(0.2)
+
+    def test_worker_exception_is_contained(self):
+        def boom(*a):
+            raise RuntimeError("boom")
+        t = mp._spawn(boom)
+        t.join(2)
+        self.assertFalse(t.is_alive())              # 异常只打日志，线程正常结束
+        self.assertTrue(mp.handle(_ev("点歌 晴天")))  # 主流程照常
+
+    def test_spawn_is_daemon(self):
+        t = mp._spawn(lambda: None)
+        self.assertTrue(t.daemon)
 
 
 class VoiceCommandTest(_Base):
