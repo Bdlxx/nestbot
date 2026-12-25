@@ -5,6 +5,7 @@ import re
 import signal
 import socket
 import subprocess
+import shutil
 import time
 from functools import wraps
 from flask import Flask, jsonify, request, send_from_directory, session, redirect
@@ -361,7 +362,9 @@ def discover_instances() -> dict:
             continue
         _reg_env = _read_registry_env(_qq)
         _tr = _cfg.get('TRANSPORTS') or []
-        _dual = isinstance(_tr, (list, tuple)) and 'official' in [str(x) for x in _tr]
+        _trs = [str(x) for x in _tr] if isinstance(_tr, (list, tuple)) else []
+        # dual = official + napcat 都有；纯官方版只写 official
+        _dual = ('official' in _trs and 'napcat' in _trs)
         _platform = 'qq_official' if str(_cfg.get('PLATFORM') or '') == 'qq_official' else 'onebot_v11'
         seen_dirs.add(_d)
         result[_qq] = {
@@ -376,6 +379,7 @@ def discover_instances() -> dict:
             'platform': _platform,
             'mode': 'dual' if _dual else ('official' if _platform == 'qq_official' else 'napcat'),
             'app_id': str(_cfg.get('QQ_APP_ID') or ''),
+            'disabled': bool(_cfg.get('DISABLED')),
         }
 
     # 3. install.sh 项目目录规范（新布局 instances/<QQ> + 旧布局 /root/mybot_<QQ>）
@@ -404,10 +408,7 @@ def discover_instances() -> dict:
             'app_id': '',
         })
 
-    # 未发现任何实例时，展示示例实例（123456）
-    if not result:
-        result['123456'] = dict(EXAMPLE_BOT)
-
+    # 2026-12-25：不再兜底塞示例实例（123456）——0 账号就是要「没有账号」→ 网页面板走空态添加。
     return result
 
 
@@ -727,6 +728,22 @@ def refresh_bots():
         BOTS = discovered
 
 
+def reload_bots():
+    """账号增删改后从磁盘重建 BOTS：清掉已删除/停用的旧条目，并读回新 config。
+
+    注意：discover_instances() 第一步会把「现有 BOTS」也带进结果 → 不能直接用 refresh_bots()
+    做删除（已删的账号会一直留在 BOTS）。这里先置空再 discover。
+    """
+    global BOTS
+    old = BOTS
+    try:
+        BOTS = {}
+        BOTS = discover_instances() or {}
+    except Exception:
+        BOTS = old
+        raise
+
+
 MODE_LABELS = {'napcat': '普通 QQ 版', 'official': '官方 QQ 版', 'dual': '合并版'}
 
 
@@ -784,7 +801,7 @@ def api_bots():
     """
     authed = bool(session.get('authenticated')) and not _session_expired()
     safe_keys = ('num', 'name', 'qq', 'platform', 'mode', 'mode_label',
-                 'running', 'retired', 'current')
+                 'running', 'retired', 'current', 'disabled')
     items = []
     for n, b in BOTS.items():
         running, pid, uptime = _bot_proc(b)
@@ -800,6 +817,7 @@ def api_bots():
             'running': running,
             'retired': _is_retired(b),
             'current': (CURRENT_BOT == n),
+            'disabled': bool(b.get('disabled')),
         }
         if not authed:
             item = {k: item[k] for k in safe_keys}
@@ -823,6 +841,247 @@ def write_json(path, data):
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     os.replace(tmp, path)
+
+# ====== 账号管理（2026-12-25 浏览器里添加/编辑/停用/删除账号）======
+NEW_BOT_ID = "__new__"          # 0 账号时的占位 bot 参数：只服务 portal 页几个必需接口
+ACCT_MODE_LABELS = {'napcat': '普通版', 'dual': '双端', 'official': '纯官方版'}
+
+
+def _is_new_bot(num):
+    """0 账号时面板用 bot=__new__ 打开「账号总览」空态（不在 BOTS 里）。"""
+    return str(num) == NEW_BOT_ID and not BOTS
+
+
+def _acct_mode_of(cfg):
+    tr = [str(x) for x in (cfg.get('TRANSPORTS') or [])]
+    if str(cfg.get('PLATFORM') or '') == 'qq_official' or ('official' in tr and 'napcat' not in tr):
+        return 'official'
+    if 'official' in tr:
+        return 'dual'
+    return 'napcat'
+
+
+def _acct_qq_list(v):
+    return [x for x in qq_list(v) if x]
+
+
+def _strip_access_token(ws):
+    """去掉 WS_URL 里的 access_token（表单里 token 是单独字段，保存时再拼回去）。"""
+    from urllib.parse import urlsplit, parse_qsl, urlencode, urlunsplit
+    ws = str(ws or '')
+    if 'access_token=' not in ws:
+        return ws
+    try:
+        u = urlsplit(ws)
+        q = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if k != 'access_token']
+        return urlunsplit((u.scheme, u.netloc, u.path, urlencode(q), u.fragment))
+    except Exception:
+        return ws
+
+
+def _acct_cfg_from_form(data, qq, base=None):
+    """账号表单 → accounts/<QQ>/config.json 内容。返回 (err, cfg)。"""
+    cfg = dict(base or {})
+    name = str(data.get('name') if 'name' in data else (cfg.get('BOT_NAME') or '')).strip()
+    if not name:
+        name = f'Bot_{qq}'
+    if len(name) > 40:
+        return '昵称太长（最多 40 字）', None
+    masters = _acct_qq_list(data.get('master') if 'master' in data else cfg.get('MASTER_QQ'))
+    if not masters:
+        return '主人 QQ 不能为空', None
+    mode = str(data.get('mode') or '').strip() or _acct_mode_of(cfg)
+    if mode not in ACCT_MODE_LABELS:
+        return '登录模式不对', None
+    cfg['BOT_NAME'] = name
+    cfg['BOT_QQ'] = str(qq)
+    cfg['MASTER_QQ'] = masters
+    if mode == 'official':
+        cfg['TRANSPORTS'] = ['official']
+        cfg['PLATFORM'] = 'qq_official'
+    elif mode == 'dual':
+        cfg['TRANSPORTS'] = ['napcat', 'official']
+        cfg.pop('PLATFORM', None)
+    else:
+        cfg['TRANSPORTS'] = ['napcat']
+        cfg.pop('PLATFORM', None)
+    if mode in ('napcat', 'dual'):
+        ws = str(data.get('ws') if 'ws' in data else (cfg.get('WS_URL') or '')).strip() or 'ws://127.0.0.1:3001/'
+        http = str(data.get('http') if 'http' in data else (cfg.get('NAPCAT_HTTP') or '')).strip() or 'http://127.0.0.1:3000'
+        token = str(data.get('token') if 'token' in data else (cfg.get('ACCESS_TOKEN') or '')).strip()
+        ws = _strip_access_token(ws)
+        if token and 'access_token=' not in ws:
+            ws += ('&' if '?' in ws else '?') + 'access_token=' + token
+        cfg['NAPCAT_HTTP'] = http
+        cfg['ACCESS_TOKEN'] = token
+        cfg['WS_URL'] = ws
+    else:
+        for k in ('NAPCAT_HTTP', 'ACCESS_TOKEN', 'WS_URL'):
+            cfg.pop(k, None)
+    if mode in ('official', 'dual'):
+        app_id = str(data.get('app_id') if 'app_id' in data else (cfg.get('QQ_APP_ID') or '')).strip()
+        app_secret = str(data.get('app_secret') if 'app_secret' in data else (cfg.get('QQ_APP_SECRET') or '')).strip()
+        if not app_id or not app_secret:
+            return '官方版需要 QQ_APP_ID 和 QQ_APP_SECRET', None
+        cfg['QQ_APP_ID'] = app_id
+        cfg['QQ_APP_SECRET'] = app_secret
+        if 'primary_groups' in data:
+            pg = _acct_qq_list(data.get('primary_groups'))
+            if pg:
+                cfg['PRIMARY_GROUPS'] = pg
+            else:
+                cfg.pop('PRIMARY_GROUPS', None)
+    else:
+        for k in ('QQ_APP_ID', 'QQ_APP_SECRET', 'PRIMARY_GROUPS'):
+            cfg.pop(k, None)
+    return None, cfg
+
+
+def _acct_locate(qq):
+    """QQ 号 → BOTS 的 (编号, bot dict)。"""
+    for n, b in BOTS.items():
+        if str(b.get('qq')) == str(qq):
+            return n, b
+    return None, None
+
+
+@app.route('/api/accounts', methods=['POST'])
+@login_required
+def accounts_create():
+    data = request.get_json(silent=True) or {}
+    qq = str(data.get('qq') or '').strip()
+    if not re.fullmatch(r'\d{5,12}', qq):
+        return jsonify({'ok': False, 'error': 'QQ 号要 5~12 位数字'}), 400
+    adir = os.path.join(INSTANCES_ROOT, 'accounts', qq)
+    if os.path.isfile(os.path.join(adir, 'config.json')):
+        return jsonify({'ok': False, 'error': f'账号 {qq} 已存在'}), 400
+    err, cfg = _acct_cfg_from_form(data, qq)
+    if err:
+        return jsonify({'ok': False, 'error': err}), 400
+    cfg['PLUGINS'] = []          # 新账号默认不加载任何插件（自己去插件配置里开）
+    os.makedirs(os.path.join(adir, 'data'), exist_ok=True)
+    write_json(os.path.join(adir, 'config.json'), cfg)
+    reload_bots()
+    ctl = _acct_ctl({'cmd': 'rescan'}, timeout=30)
+    return jsonify({'ok': True, 'qq': qq, 'rescan': ctl})
+
+
+@app.route('/api/accounts/<qq>', methods=['GET'])
+@login_required
+def accounts_detail(qq):
+    """编辑账号时回填表单用。"""
+    if not _session_allows_bot(qq):
+        return jsonify({'ok': False, 'error': '无权访问该实例'}), 403
+    _n, b = _acct_locate(qq)
+    if b is None:
+        return jsonify({'ok': False, 'error': f'账号 {qq} 不存在'}), 404
+    cfg = read_json(os.path.join(b['dir'], 'config.json')) or {}
+    return jsonify({'ok': True, 'qq': str(qq),
+                    'name': str(cfg.get('BOT_NAME') or b.get('name') or qq),
+                    'master': _acct_qq_list(cfg.get('MASTER_QQ')),
+                    'mode': _acct_mode_of(cfg),
+                    'ws': _strip_access_token(str(cfg.get('WS_URL') or '')),
+                    'http': str(cfg.get('NAPCAT_HTTP') or ''),
+                    'token': str(cfg.get('ACCESS_TOKEN') or ''),
+                    'app_id': str(cfg.get('QQ_APP_ID') or ''),
+                    'app_secret': str(cfg.get('QQ_APP_SECRET') or ''),
+                    'primary_groups': _acct_qq_list(cfg.get('PRIMARY_GROUPS')),
+                    'disabled': bool(cfg.get('DISABLED')),
+                    'retired': bool(cfg.get('RETIRED'))})
+
+
+@app.route('/api/accounts/<qq>/edit', methods=['POST'])
+@login_required
+def accounts_edit(qq):
+    if not _session_allows_bot(qq):
+        return jsonify({'ok': False, 'error': '无权访问该实例'}), 403
+    _n, b = _acct_locate(qq)
+    if b is None:
+        return jsonify({'ok': False, 'error': f'账号 {qq} 不存在'}), 404
+    data = request.get_json(silent=True) or {}
+    cfp = os.path.join(b['dir'], 'config.json')
+    err, cfg = _acct_cfg_from_form(data, qq, base=read_json(cfp) or {})
+    if err:
+        return jsonify({'ok': False, 'error': err}), 400
+    write_json(cfp, cfg)
+    reload_bots()
+    # 正在跑才需要重启（改 TRANSPORTS 等要重新建 transport）；没跑就只存盘
+    ma, _ = _multi_state()
+    st = str(((ma or {}).get(str(qq)) or {}).get('state') or '')
+    if st == 'running':
+        _acct_ctl({'cmd': 'restart', 'qq': str(qq)}, timeout=30)
+    return jsonify({'ok': True, 'qq': str(qq)})
+
+
+@app.route('/api/accounts/<qq>/disable', methods=['POST'])
+@login_required
+def accounts_disable(qq):
+    if not _session_allows_bot(qq):
+        return jsonify({'ok': False, 'error': '无权访问该实例'}), 403
+    _n, b = _acct_locate(qq)
+    if b is None:
+        return jsonify({'ok': False, 'error': f'账号 {qq} 不存在'}), 404
+    _acct_ctl({'cmd': 'stop', 'qq': str(qq)}, timeout=30)   # stop 会记 desired-stopped
+    cfp = os.path.join(b['dir'], 'config.json')
+    cfg = read_json(cfp) or {}
+    cfg['DISABLED'] = True
+    write_json(cfp, cfg)
+    reload_bots()
+    _acct_ctl({'cmd': 'rescan'}, timeout=30)
+    return jsonify({'ok': True, 'qq': str(qq)})
+
+
+@app.route('/api/accounts/<qq>/enable', methods=['POST'])
+@login_required
+def accounts_enable(qq):
+    if not _session_allows_bot(qq):
+        return jsonify({'ok': False, 'error': '无权访问该实例'}), 403
+    _n, b = _acct_locate(qq)
+    if b is None:
+        return jsonify({'ok': False, 'error': f'账号 {qq} 不存在'}), 404
+    cfp = os.path.join(b['dir'], 'config.json')
+    cfg = read_json(cfp) or {}
+    cfg.pop('DISABLED', None)
+    write_json(cfp, cfg)
+    reload_bots()
+    _acct_ctl({'cmd': 'rescan'}, timeout=30)
+    return jsonify({'ok': True, 'qq': str(qq)})
+
+
+@app.route('/api/accounts/<qq>/delete', methods=['POST'])
+@login_required
+def accounts_delete(qq):
+    if not _session_allows_bot(qq):
+        return jsonify({'ok': False, 'error': '无权访问该实例'}), 403
+    _n, b = _acct_locate(qq)
+    if b is None:
+        return jsonify({'ok': False, 'error': f'账号 {qq} 不存在'}), 404
+    data = request.get_json(silent=True) or {}
+    mode = str(data.get('mode') or 'trash')
+    if mode not in ('trash', 'purge'):
+        return jsonify({'ok': False, 'error': '删除方式不对'}), 400
+    if mode == 'purge' and str(data.get('confirm_qq') or '').strip() != str(qq):
+        return jsonify({'ok': False, 'error': '请输入 QQ 号确认删除'}), 400
+    d = os.path.abspath(b['dir'])
+    base = os.path.abspath(os.path.join(INSTANCES_ROOT, 'accounts'))
+    if not d.startswith(base + os.sep):
+        return jsonify({'ok': False, 'error': '拒绝：不是 accounts/<QQ> 目录'}), 400
+    _acct_ctl({'cmd': 'stop', 'qq': str(qq)}, timeout=30)
+    if mode == 'trash':
+        trash = os.path.join(base, '.trash')
+        os.makedirs(trash, exist_ok=True)
+        from utils import timeutil as _tu
+        dest = os.path.join(trash, f'{qq}-{_tu.stamp("%Y%m%d-%H%M%S")}')
+        shutil.move(d, dest)
+        res = {'moved_to': dest}
+    else:
+        shutil.rmtree(d)
+        res = {'deleted': True}
+    reload_bots()
+    _acct_ctl({'cmd': 'rescan'}, timeout=30)
+    res.update({'ok': True, 'qq': str(qq), 'mode': mode})
+    return jsonify(res)
+
 
 # ====== 实例级设置（主人 / 管理员 QQ）======
 def qq_list(value):
@@ -1198,6 +1457,10 @@ def portal_login():
             if b.get('name') == bot_name:
                 num = n
                 break
+        if not BOTS:
+            # 2026-12-25：还没有账号 → 直接进「账号总览」空态（那里有添加账号表单）
+            return jsonify({'success': True, 'message': f'正在进入{bot_name}面板',
+                            'redirect': f'/panel/?bot={NEW_BOT_ID}&page=portal'}), 200
         if num is None:
             num = CURRENT_BOT
         path = _bot_path(bot_name)
@@ -1229,6 +1492,13 @@ def panel_token_login():
         if str(b.get('qq')) == qq:
             num = n
             break
+    if num is None and rec.get('local'):
+        # 本地启动器签发的免密链接：没账号 → 账号总览空态；有账号但 bot_qq 空 → 进第一个
+        if not qq and BOTS:
+            num = next(iter(BOTS))
+            qq = str(BOTS[num].get('qq') or num)
+        elif not BOTS and not qq:
+            num = NEW_BOT_ID
     if num is None:
         _record_login_attempt(client_ip, success=False)
         return jsonify({'ok': False, 'message': '该令牌对应的实例不存在'}), 404
@@ -1236,11 +1506,13 @@ def panel_token_login():
     session.clear()
     session.permanent = True
     session['authenticated'] = True
-    session['bot_name'] = BOTS[num].get('name')
+    session['bot_name'] = (BOTS.get(num) or {}).get('name') or '（还没有账号）'
     session['role'] = rec.get('role') or 'admin'
-    session['allowed'] = rec.get('allowed') or [qq]
+    session['allowed'] = rec.get('allowed') or ([qq] if qq else ['*'])
     session['exp'] = time.time() + TOKEN_LOGIN_TTL
     print(f"[面板登录] 令牌登录成功：{session['role']} → {session.get('bot_name')}({qq})")
+    if num == NEW_BOT_ID:
+        return jsonify({'ok': True, 'message': '登录成功', 'redirect': f'/panel/?bot={NEW_BOT_ID}&page=portal'})
     return jsonify({'ok': True, 'message': '登录成功', 'redirect': f"/panel/?bot={qq}", })
 
 @app.route('/api/check-auth')
@@ -1253,6 +1525,36 @@ def check_auth():
                         'role': session.get('role') or 'master',
                         'allowed': session.get('allowed')})
     return jsonify({'authenticated': False}), 200
+
+@app.route('/api/panel-password', methods=['POST'])
+@login_required
+def panel_password_change():
+    """设置页「面板密码」：新密码（≥8 位）→ 写 panel_auth（当前登录名那条），立即生效。"""
+    global PASSWORDS
+    if (session.get('role') or 'master') != 'master':
+        return jsonify({'ok': False, 'error': '只有主人（密码登录）可以改面板密码'}), 403
+    data = request.get_json(silent=True) or {}
+    newpwd = str(data.get('password') or '')
+    if len(newpwd) < 8:
+        return jsonify({'ok': False, 'error': '新密码至少 8 位'}), 400
+    cfg = load_auth_config()
+    pw = dict(cfg.get('passwords') or {})
+    name = session.get('bot_name')
+    hit = [k for k, v in pw.items() if v == name]
+    if not hit:
+        hit = list(pw.keys())[:1]
+    if hit:
+        for k in hit:
+            pw.pop(k, None)
+    else:
+        name = name or 'admin'
+    pw[_pw.hash_password(newpwd)] = name
+    cfg['passwords'] = pw
+    if not _save_auth_config(cfg):
+        return jsonify({'ok': False, 'error': '写入面板配置失败'}), 500
+    PASSWORDS = pw
+    return jsonify({'ok': True, 'name': name})
+
 
 @app.route('/api/logout', methods=['POST'])
 def do_logout():
@@ -1273,6 +1575,12 @@ def api_status():
 @app.route('/api/bot/<n>/info')
 @login_required
 def bot_info(n):
+    if _is_new_bot(n):
+        return jsonify({'success': True, 'name': '（还没有账号）', 'qq': '', 'master': '',
+                        'app_id': '', 'dir': '', 'screen': '', 'running': False,
+                        'status': 'stopped', 'napcat_port': 0, 'pid': None, 'uptime': 0,
+                        'platform': 'onebot_v11', 'mode': 'napcat',
+                        'mode_label': MODE_LABELS.get('napcat', ''), 'container': ''})
     if n not in BOTS: return jsonify({'error': '无效编号'}), 404
     b = BOTS[n]
     running, pid, uptime = _bot_proc(b)
@@ -1285,7 +1593,8 @@ def bot_info(n):
                     'platform': b.get('platform') or 'onebot_v11',
                     'mode': _mode(b),
                     'mode_label': MODE_LABELS.get(_mode(b), _mode(b)),
-                    'container': _container_for(n)})
+                    'container': _container_for(n),
+                    'retired': _is_retired(b), 'disabled': bool(b.get('disabled'))})
 
 @app.route('/api/bot/<num>/settings', methods=['GET', 'POST'])
 @login_required
@@ -1834,6 +2143,8 @@ DEFAULT_SETTING_LABELS = {
 @app.route('/api/bot/<num>/plugins')
 @login_required
 def get_plugins(num):
+    if _is_new_bot(num):
+        return jsonify({'bot': {'name': '（还没有账号）'}, 'plugins': {}})
     if num not in BOTS: return jsonify({'error': '无效编号'}), 404
     b = BOTS[num]
     dd = os.path.join(b['dir'], 'data')
@@ -2027,6 +2338,11 @@ def _portal_accounts():
         qq = str(b.get('qq') or n)
         a = (ma or {}).get(qq) or {}
         st = str(a.get('state') or ('running' if running else 'stopped'))
+        _disabled = bool(b.get('disabled'))
+        if _disabled:                      # 已停用（DISABLED）：不跑、默认隐藏
+            st = 'disabled'
+            running = False
+            uptime = 0
         # 2026-12-25 审计 B4：原来看运行时 plugins（有 handle 的才列），账号停止时为空 → 「插件 0 个」。
         # 改成看 config 的 PLUGINS 白名单（已配置），与账号是否在跑无关；没有 config 才回退运行时清单。
         _pl = []
@@ -2042,6 +2358,7 @@ def _portal_accounts():
             'mode': mode, 'mode_label': MODE_LABELS.get(mode, mode),
             'platform': b.get('platform') or 'onebot_v11',
             'running': running, 'state': st,
+            'disabled': _disabled,
             'transport': a.get('transport') or mode,
             'plugins': _pl,
             'broken': len(a.get('broken') or {}),
@@ -2325,6 +2642,10 @@ def ui_page(num, page):
     框架（web/panel/index.html）是静态文件、浏览器直接缓存，首屏快；
     页面内容统一由后端生成（web/ui_pages.py），前端只挂载 + 事件委托。
     """
+    if _is_new_bot(num):
+        if page != 'portal':
+            return jsonify({'ok': False, 'error': '还没有账号：先到「账号总览」添加账号'}), 404
+        return jsonify({'ok': True, 'data': _ui.render_page('portal', {'portal_accounts': _portal_accounts()})})
     if num not in BOTS: return jsonify({'ok': False, 'error': '无效编号'}), 404
     if page not in _ui.PAGES:
         return jsonify({'ok': False, 'error': f'未知页面: {page}'}), 404
@@ -2335,6 +2656,8 @@ def ui_page(num, page):
 @login_required
 def ui_status(num):
     """轮询用的状态片段（Bot / NapCat 状态区）：标记只在后端维护一份，前端不拼 HTML"""
+    if _is_new_bot(num):
+        return jsonify({'ok': True, 'data': {'html': {}, 'text': {}}})
     if num not in BOTS: return jsonify({'ok': False, 'error': '无效编号'}), 404
     b = BOTS[num]
     info = _bot_info(b)
@@ -2645,11 +2968,14 @@ def restart_bot(num):
 @app.route('/api/bot/<num>/status')
 @login_required
 def get_status(num):
+    if _is_new_bot(num):
+        return jsonify({'running': False, 'status': 'stopped', 'pid': None, 'uptime': 0})
     if num not in BOTS: return jsonify({'error': '无效编号'}), 404
     b = BOTS[num]
     running, pid, uptime = _bot_proc(b)
     return jsonify({'running': running, 'status': 'running' if running else 'stopped',
-                    'pid': pid, 'uptime': uptime})
+                    'pid': pid, 'uptime': uptime,
+                    'retired': _is_retired(b), 'disabled': bool(b.get('disabled'))})
 
 @app.route('/api/bot/<num>/screen-log')
 @login_required

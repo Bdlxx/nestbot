@@ -403,6 +403,7 @@ async function refreshHeaderStatus() {
     const d = await api(url);
     /* 信封两端不同：Linux 是扁平 `{running,...}`，桌面端是 `{ok,data:{running,...}}` */
     const s = (d && d.data && typeof d.data === 'object') ? d.data : (d || {});
+    try { if (P.hooks && P.hooks.headerStatusExtra) P.hooks.headerStatusExtra(s, d); } catch (e) { }
     if (s.running) { tag.innerHTML = '<span class="status-dot green"></span> 运行中'; tag.className = 'el-tag success'; }
     else { tag.innerHTML = '<span class="status-dot red"></span> 已停止'; tag.className = 'el-tag danger'; }
   } catch (e) { tag.innerHTML = '<span class="status-dot yellow"></span> 连接失败'; tag.className = 'el-tag warning'; }

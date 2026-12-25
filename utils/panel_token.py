@@ -85,7 +85,7 @@ def _locked(fn):
             fh.close()
 
 
-def issue(bot_qq, role="admin", allowed=None, ttl=45):
+def issue(bot_qq, role="admin", allowed=None, ttl=45, local=False):
     """签发一次性令牌；返回 (token, expires_at)。allowed="*" 表示可切换到全部实例。"""
     import secrets
     try:
@@ -101,6 +101,8 @@ def issue(bot_qq, role="admin", allowed=None, ttl=45):
         "role": role if role in ("master", "admin") else "admin",
         "allowed": allowed if allowed is not None else [str(bot_qq or "")],
     }
+    if local:
+        rec["local"] = True      # windows_start.py 本地启动签发的：没有账号也能登（进账号总览空态）
     key = _sha(token)
 
     def _do(path):

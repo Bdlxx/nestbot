@@ -95,7 +95,7 @@ class AccountManager:
 
     # ---------- 发现 ----------
     def load(self):
-        """扫 accounts/*/config.json；跳过 RETIRED。"""
+        """扫 accounts/*/config.json；跳过 RETIRED 与用户「停用」（DISABLED）。"""
         out = []
         for acct in load_accounts(self.root):
             try:
@@ -103,7 +103,7 @@ class AccountManager:
                     cfg = json.load(f) or {}
             except Exception:
                 cfg = {}
-            if cfg.get("RETIRED"):
+            if cfg.get("RETIRED") or cfg.get("DISABLED"):
                 continue
             if not acct.name:
                 acct.name = str(cfg.get("BOT_NAME") or acct.qq)
@@ -111,6 +111,50 @@ class AccountManager:
             self.runtimes[acct.qq] = rt
             out.append(rt)
         return out
+
+    def rescan(self):
+        """重扫 accounts/：新增的建 runtime，没了 / 停用的移除（2026-12-25）。
+
+        控制口 `rescan` 命令用：网页面板添加账号后调它，再自动 start 新增账号。
+        返回 {"ok":True,"added":[...],"removed":[...]}。
+        """
+        wanted = {}
+        for acct in load_accounts(self.root):
+            try:
+                with open(acct.config_path, encoding="utf-8") as f:
+                    cfg = json.load(f) or {}
+            except Exception:
+                cfg = {}
+            if cfg.get("RETIRED") or cfg.get("DISABLED"):
+                continue
+            if not acct.name:
+                acct.name = str(cfg.get("BOT_NAME") or acct.qq)
+            wanted[acct.qq] = acct
+        with self._lock:
+            added = [qq for qq in wanted if qq not in self.runtimes]
+            removed = [qq for qq in list(self.runtimes) if qq not in wanted]
+        for qq in removed:
+            try:
+                self.stop(qq, remember=False)
+            except Exception:
+                pass
+            with self._lock:
+                self.runtimes.pop(qq, None)
+        for qq in added:
+            with self._lock:
+                self.runtimes[qq] = AccountRuntime(wanted[qq])
+        # 账号目录真被删了（不是 DISABLED）→ 清掉它的 desired-stopped，重加同 QQ 时才会自动启动
+        try:
+            _all_qq = {a.qq for a in load_accounts(self.root)}
+        except Exception:
+            _all_qq = set(wanted)
+        _stale = [q for q in list(self._stopped) if q not in _all_qq]
+        if _stale:
+            with self._lock:
+                for q in _stale:
+                    self._stopped.discard(q)
+            self._save_desired_stopped()
+        return {"ok": True, "added": added, "removed": removed}
 
     def get(self, qq):
         return self.runtimes.get(str(qq))
@@ -169,9 +213,14 @@ class AccountManager:
                 transports_cfg = get_config("TRANSPORTS", ["napcat"])
                 if isinstance(transports_cfg, str):
                     transports_cfg = [transports_cfg]
-                dual = ("official" in [str(t) for t in (transports_cfg or [])]
+                _trs = [str(t) for t in (transports_cfg or [])]
+                dual = ("official" in _trs and "napcat" in _trs
                         and bool(get_config("QQ_APP_ID")) and bool(get_config("QQ_APP_SECRET")))
-                rt.transport_kind = "dual" if dual else "napcat"
+                # 纯官方版（2026-12-25）：PLATFORM=qq_official 或 TRANSPORTS 只有 official
+                _official_only = (not dual) and (
+                    str(get_config("PLATFORM", "") or "").strip() == "qq_official"
+                    or ("official" in _trs and "napcat" not in _trs))
+                rt.transport_kind = "dual" if dual else ("official" if _official_only else "napcat")
                 if dual:
                     try:
                         from transports.dual import DualHost
@@ -187,6 +236,19 @@ class AccountManager:
                         print(f"[账号 {qq}] 双接入装配失败，回落 NapCat-only：{type(e).__name__}: {e}")
                         rt.transport_kind = "napcat"
                         rt.host = None
+                if rt.host is None and _official_only:
+                    # 纯官方版单通道（没有 NapCat；OfficialTransport 直接接 rt.dispatch）
+                    try:
+                        from transports.official import OfficialTransport
+                        host = OfficialTransport(rt.account.root, rt.dispatch, store=rt.store,
+                                                 load_plugins=False, install_global=False)
+                        host.start()
+                        rt.host = host
+                    except (Exception, SystemExit) as e:
+                        print(f"[账号 {qq}] 官方单通道启动失败：{type(e).__name__}: {e}")
+                        rt.state = "error"
+                        rt.error = f"官方通道启动失败：{type(e).__name__}: {e}"
+                        return {"ok": False, "error": rt.error, "account": rt.describe()}
                 if rt.host is None:
                     from transports.napcat import NapcatTransport
                     ws_url = str(get_config("WS_URL", "ws://127.0.0.1:3001/"))
@@ -384,6 +446,16 @@ class AccountControlServer:
             return self.manager.reload(qq)
         if cmd == "reload_all":
             return {"ok": True, "results": self.manager.reload_all()}
+        if cmd == "rescan":
+            # 重扫 accounts/（网页添加/启用/停用账号后调用）→ 自动 start 新增的（除非期望 stopped）
+            r = self.manager.rescan()
+            started = []
+            for qq in (r.get("added") or []):
+                if not self.manager.desired_stopped(qq):
+                    rr = self.manager.start(qq)
+                    started.append({"qq": qq, "ok": bool(rr.get("ok"))})
+            r["started"] = started
+            return r
         return {"ok": False, "error": f"未知命令: {cmd}"}
 
     def stop(self):

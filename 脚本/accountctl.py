@@ -30,12 +30,12 @@ def _default_sock():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="账号级命令行（调 mybot-all 的控制口）")
-    ap.add_argument("action", choices=["list", "status", "start", "stop", "restart", "reload", "reload_all"])
+    ap.add_argument("action", choices=["list", "status", "start", "stop", "restart", "reload", "reload_all", "rescan"])
     ap.add_argument("qq", nargs="?", default="")
     ap.add_argument("--sock", default=None)
     args = ap.parse_args(argv)
 
-    if args.action not in ("list", "reload_all") and not args.qq:
+    if args.action not in ("list", "reload_all", "rescan") and not args.qq:
         ap.error(f"{args.action} 需要 QQ")
 
     path = args.sock or _default_sock()

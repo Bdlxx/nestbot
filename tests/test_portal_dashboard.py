@@ -41,7 +41,9 @@ class PortalPageTest(unittest.TestCase):
 
     def test_portal_empty(self):
         html = self.ui.render_page("portal", {"portal_accounts": []})["html"]
-        self.assertIn("没有可见的账号", html)
+        self.assertIn("还没有账号", html)
+        self.assertIn("data-acct-new", html)
+        self.assertIn("acctFormSlot", html)
 
     def test_portal_cards_have_deep_links_and_restart_all(self):
         ctx = {"portal_accounts": [

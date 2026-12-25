@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """NestBot Windows 一键启动（双击仓库根的 start.bat 就是跑这个）。
 
-步骤：
+步骤（2026-12-25 起：没有控制台首次向导了，账号都在网页面板里加）：
   1. 依赖：开发布局下有 .deps 就加进 sys.path；缺依赖时 pip install -r requirements.txt
   2. 面板密钥：<root>/data/panel_auth.json 没 secret_key 就生成；
      没有口令就生成一个随机口令（只在首次打印，请记下来）
-  3. 首次向导：accounts/ 下没有账号时，问 QQ 号/昵称/主人 QQ/NapCat 地址 → 写 accounts/<QQ>/config.json
-  4. 起两个进程：main_multi.py（机器人） + web/api.py（网页面板）
-  5. 自动打开浏览器 http://127.0.0.1:8080/ ；Ctrl+C 一起停
+  3. 起两个进程：main_multi.py（机器人，0 账号也常驻） + web/api.py（网页面板）
+  4. 自动打开带一次性 token 的本地链接（免密登录；每次启动新发）http://127.0.0.1:8080/#t=...
+     —— 没有账号时直接进「账号总览」空态，在网页里添加账号
+  5. Ctrl+C 一起停
 
 用法：
     python 脚本/windows_start.py [--root DIR] [--port 8080] [--password PWD] [--no-browser]
@@ -168,12 +169,6 @@ def ensure_panel_auth(root: str, password: str | None = None,
 # --------------------------------------------------------------------------- #
 # 首次向导：建账号
 # --------------------------------------------------------------------------- #
-def _ask(prompt: str, default: str = "") -> str:
-    suffix = f" [{default}]" if default else ""
-    v = input(f"{prompt}{suffix}: ").strip()
-    return v or default
-
-
 def account_ids(root: str) -> list:
     acc = os.path.join(root, "accounts")
     try:
@@ -198,39 +193,25 @@ def build_account_config(qq: str, name: str, masters: list,
     }
 
 
-def ensure_account(root: str) -> list:
-    """没有账号时跑首次向导；已有账号则原样返回其号码列表。"""
-    have = account_ids(root)
-    if have:
-        return have
-    say("")
-    say("=== 首次配置：这个目录下还没有账号 ===")
-    try:
-        qq = _ask("机器人 QQ 号").strip()
-        while not qq.isdigit():
-            say("  QQ 号应该是纯数字。")
-            qq = _ask("机器人 QQ 号").strip()
-        name = _ask("机器人名称（如 依星）", "依星")
-        masters = [x.strip() for x in
-                   _ask("主人 QQ（多个用逗号分隔）").replace("，", ",").split(",")
-                   if x.strip()]
-        ws_url = _ask("NapCat WebSocket 地址", "ws://127.0.0.1:3001/")
-        http_url = _ask("NapCat HTTP 地址", "http://127.0.0.1:3000")
-        token = _ask("NapCat access_token（可留空）")
-    except (EOFError, KeyboardInterrupt):
-        say("\n已取消首次配置。")
-        raise SystemExit(1)
+def issue_local_login_token(root: str, accs: list) -> str:
+    """本地启动用的免密令牌（一次性，每次 start 新发；有账号→该账号，无账号→空态总览）。
 
-    cfg = build_account_config(qq, name, masters, ws_url, http_url, token)
-    accdir = os.path.join(root, "accounts", qq)
-    os.makedirs(os.path.join(accdir, "data"), exist_ok=True)
-    with open(os.path.join(accdir, "config.json"), "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
-    say(f"[账号] 已创建 accounts/{qq}/config.json（{name}）")
-    if not masters:
-        say("[提示] 没填主人 QQ：面板登录可用口令，但「面板登录」私聊命令会不可用。")
-    say("[提示] 首次启动后，要在网页面板「群聊管理」里给群打开插件开关（默认全是关的）。")
-    return [qq]
+    走 utils.panel_token（sha256 落盘）+ /api/panel-token-login；只在 127.0.0.1 的链接里。
+    """
+    try:
+        if ROOT_DEFAULT not in sys.path:
+            sys.path.insert(0, ROOT_DEFAULT)
+        from utils import panel_token
+    except Exception as e:
+        say(f"[!] 免密登录令牌不可用：{type(e).__name__}: {e}")
+        return ""
+    qq = str(accs[0]) if accs else ""
+    try:
+        tok, _exp = panel_token.issue(qq, role="master", allowed="*", ttl=120, local=True)
+        return tok
+    except Exception as e:
+        say(f"[!] 签发自登录令牌失败：{type(e).__name__}: {e}")
+        return ""
 
 
 # --------------------------------------------------------------------------- #
@@ -301,16 +282,15 @@ def main(argv=None) -> int:
 
     ensure_deps(root)
     os.environ["NESTBOT_INSTANCES_ROOT"] = root
+    os.environ["ASTERCORE_HOME"] = root       # panel_token 文件：<root>/data/panel_tokens.json
 
     auth_path, new_password = ensure_panel_auth(root, password=args.password)
-    accs = ensure_account(root)
-    if not accs:
-        say("[!] 没有账号（accounts/<QQ>/config.json），无法启动机器人。")
-        return 1
-
+    accs = account_ids(root)                  # 0 账号也照常起；网页面板里添加
     env = child_env(root)
     procs = []
-    panel_url = f"http://{args.host}:{args.port}/"
+    browse_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
+    panel_url = f"http://{browse_host}:{args.port}/"
+    login_url = panel_url
 
     try:
         if not args.no_panel:
@@ -325,17 +305,23 @@ def main(argv=None) -> int:
         if not args.no_panel:
             ok = _wait_port(args.host, args.port, 25)
             say(f"[面板] {'已就绪' if ok else '还没起来（看上面的日志）'}：{panel_url}")
-            if ok and not args.no_browser:
-                try:
-                    webbrowser.open(panel_url)
-                except Exception:
-                    pass
+            if ok:
+                tok = issue_local_login_token(root, accs)
+                if tok:
+                    login_url = panel_url + "#t=" + tok
+                if not args.no_browser:
+                    try:
+                        webbrowser.open(login_url)
+                    except Exception:
+                        pass
 
         say("")
         say("=" * 56)
-        say(f"  账号：{', '.join(accs)}")
+        say(f"  账号：{', '.join(accs) if accs else '还没有账号 → 在网页面板里「账号总览」添加'}")
         if not args.no_panel:
             say(f"  面板：{panel_url}")
+            if login_url != panel_url:
+                say(f"  免密登录链接（一次性，仅本机）：{login_url}")
             if new_password:
                 say(f"  面板密码（首次生成，只显示这一次，请保存）：{new_password}")
             say(f"  面板鉴权配置：{auth_path}")

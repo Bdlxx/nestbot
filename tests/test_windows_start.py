@@ -70,23 +70,38 @@ class WindowsStartTest(unittest.TestCase):
                 data2 = json.load(fh)
             self.assertEqual(data2["secret_key"], data["secret_key"])
 
-    def test_ensure_account_wizard(self):
-        with tempfile.TemporaryDirectory(prefix="ws-acct-") as td:
-            answers = ["123456", "测试", "111,222", "ws://127.0.0.1:3001/",
-                       "http://127.0.0.1:3000", "tok"]
-            with mock.patch("builtins.input", side_effect=answers):
-                got = self.ws.ensure_account(td)
-            self.assertEqual(got, ["123456"])
-            cfgp = os.path.join(td, "accounts", "123456", "config.json")
-            with open(cfgp, encoding="utf-8") as fh:
-                cfg = json.load(fh)
-            self.assertEqual(cfg["BOT_NAME"], "测试")
-            self.assertEqual(cfg["MASTER_QQ"], ["111", "222"])
-            self.assertIn("access_token=tok", cfg["WS_URL"])
-            self.assertTrue(os.path.isdir(os.path.join(td, "accounts", "123456", "data")))
-            # 已有账号 → 直接返回，不问
-            with mock.patch("builtins.input", side_effect=AssertionError("不该再问")):
-                self.assertEqual(self.ws.ensure_account(td), ["123456"])
+    def test_no_console_wizard_anymore(self):
+        """2026-12-25：首次账号走网页面板，控制台向导已删除。"""
+        self.assertFalse(hasattr(self.ws, "ensure_account"))
+
+    def test_local_login_token_is_local_one_time(self):
+        import contextlib
+        import io as _io
+        from utils import panel_token
+        with tempfile.TemporaryDirectory(prefix="ws-token-") as td:
+            old = os.environ.get("ASTERCORE_HOME")
+            os.environ["ASTERCORE_HOME"] = td
+            try:
+                with contextlib.redirect_stdout(_io.StringIO()):
+                    tok = self.ws.issue_local_login_token(td, ["123456"])
+                self.assertTrue(tok)
+                rec = panel_token.consume(tok)
+                self.assertTrue(rec and rec.get("local"))
+                self.assertEqual(rec.get("bot_qq"), "123456")
+                self.assertEqual(rec.get("role"), "master")
+                self.assertEqual(rec.get("allowed"), "*")
+                self.assertIsNone(panel_token.consume(tok))   # 一次性：用过即废
+                # 0 账号也能签发（登录后进账号总览空态）
+                with contextlib.redirect_stdout(_io.StringIO()):
+                    tok2 = self.ws.issue_local_login_token(td, [])
+                rec2 = panel_token.consume(tok2)
+                self.assertTrue(rec2 and rec2.get("local"))
+                self.assertEqual(rec2.get("bot_qq"), "")
+            finally:
+                if old is None:
+                    os.environ.pop("ASTERCORE_HOME", None)
+                else:
+                    os.environ["ASTERCORE_HOME"] = old
 
     def test_account_ids_empty(self):
         with tempfile.TemporaryDirectory(prefix="ws-acct2-") as td:

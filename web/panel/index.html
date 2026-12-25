@@ -6,7 +6,7 @@
 <title>机器人管理面板</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22><path fill=%22%231E40AF%22 d=%22M12 2l2.9 6.3 6.9.8-5.1 4.7 1.4 6.8L12 17.3 5.9 20.6l1.4-6.8L2.2 9.1l6.9-.8z%22/></svg>">
 <!-- 两端共用的面板样式与外壳（与 Windows 端同一份字节，见 tests/test_dual_end_assets.py） -->
-<link rel="stylesheet" href="panel.css?v=718ec42c">
+<link rel="stylesheet" href="panel.css?v=d280dcbd">
 
 <link rel="stylesheet" href="fonts/harmonyos.css?v=e79919f6">
 <link rel="stylesheet" href="cfg_form.css?v=8d3debfd">
@@ -14,7 +14,7 @@
 </head>
 <body>
 <script src="cfg_form.js?v=2feb29d0"></script>
-<script src="panel.js?v=3d298b07"></script>
+<script src="panel.js?v=b16d6190"></script>
 <script>
 /* ==========================================================================
    Linux 机器人面板：这里**只声明"接口在哪"和"显示哪些页"**。
@@ -126,6 +126,9 @@ PANEL.nav = [
   { id: 'store', icon: '🗄️', label: '消息库', group: '管理' },
   { id: 'logs', icon: '📋', label: '运行日志', group: '管理' }
 ];
+if (botNum === '__new__') {   /* 0 账号时只有「账号总览」可打开 */
+  PANEL.nav = PANEL.nav.filter(function (n) { return n.id === 'portal'; });
+}
 
 /* 左下角「设置」齿轮里放什么（Windows 端放的是"更新/设置/引导"三个页面；
    Linux 这边：设置页 + 三个动作型菜单项，共用外壳会按 id 找页面、或直接执行 run()） */
@@ -142,6 +145,13 @@ PANEL.appMenu = [
 let _groupsCache = null, _groupsErr = '';
 /* 插件列表预热：首屏空闲时先拉一次 /plugins（侧栏二级菜单要用）。
    以前是点「插件配置」才开始请求，网络慢时要盯着"加载中..."等一阵。 */
+/* 左上账号卡头像的状态色环（2026-12-25 用户要求；颜色与账号弹层一致） */
+function applyAvatarRing(running, retired, disabled) {
+  var el = document.getElementById('botAvatar');
+  if (!el || !el.classList) return;
+  el.classList.remove('av-ring-green', 'av-ring-red', 'av-ring-yellow', 'av-ring-gray');
+  el.classList.add('av-ring-' + (retired ? 'yellow' : (disabled ? 'gray' : (running ? 'green' : 'red'))));
+}
 PANEL.hooks = {
   /* 深链：/panel/?bot=<num>&page=<pageid> 启动后直达该页；非法 page 回落仪表盘 */
   startPage: function () {
@@ -165,6 +175,7 @@ PANEL.hooks = {
     document.title = (d.name || BOT_NAME_HINT) + ' - 管理面板';
     const icon = document.querySelector('link[rel="icon"]');
     if (icon) icon.href = avatar;
+    try { applyAvatarRing(d.running, d.retired, d.disabled); } catch (e) { }
   },
   logout: function () { post('/api/logout').then(function () { location.href = '/'; }); },
   /* 配置页对象列表的「测试」按钮：把这一行当场的值发过去测（不必先保存） */
@@ -190,6 +201,7 @@ PANEL.hooks = {
   accountPop: async function (pop) {
     let bots = [];
     try { const d = await PANEL.api('/api/bots'); bots = (d && d.bots) || []; } catch (e) { bots = []; }
+    bots = bots.filter(function (b) { return !b.disabled; });   /* 已停用的不显示（左上只留在线状态账号） */
     if (!bots.length) {
       pop.innerHTML = '<div class="acct-pop-title">切换机器人</div>'
         + '<div class="nav-sub-loading">没有可用的实例</div>';
@@ -220,7 +232,8 @@ PANEL.hooks = {
     config: function (sub) { renderPluginList(sub); },
   },
   mounted: {
-    portal: function () { PANEL.startPoll(function () { PANEL.refreshCurrentPage(); }, 20000); },
+    portal: function () { PANEL.startPoll(function () { PANEL.refreshCurrentPage(); }, 20000);
+      try { if (window.__acctAutoForm) window.__acctAutoForm(); } catch (e) { } },
     dashboard: function () { PANEL.startPoll(PANEL.refreshStatusParts, 10000); },
     manage: function () { PANEL.startPoll(PANEL.refreshStatusParts, 10000); },
     groups: function () { PANEL.readGroupsState('groupsState'); },
@@ -474,6 +487,9 @@ function bindGroupsFilter() {
   if (miss) miss.addEventListener('change', apply);
   apply();
 }
+PANEL.hooks.headerStatusExtra = function (s) {
+  applyAvatarRing(s && s.running, s && s.retired, s && s.disabled);
+};
 PANEL.hooks.mounted.groups = bindGroupsFilter;
 
 /* ---------------- 消息库：筛选 + 加载更多 ---------------- */
@@ -692,6 +708,312 @@ document.addEventListener('click', function (e) {
       })
       .catch(function () { PANEL.toast('请求失败', 'error'); el.disabled = false; el.textContent = old; })
       .then(function () { busy = false; });
+  });
+})();
+
+
+/* ===================== 账号管理（2026-12-25） =====================
+   添加 / 编辑 / 停用·启用 / 删除（停用→隐藏；回收站；真删）。
+   表单都在 #acctFormSlot 里现渲染；portal 页 20s 轮询会整页重渲染 → 开表单时暂停轮询。 */
+(function () {
+  var editingQq = '';
+  var busy = false;
+  var pollPaused = false;
+  var autoShown = false;
+
+  function slot() { return document.getElementById('acctFormSlot'); }
+  function el(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function pausePoll() {
+    if (pollPaused) return;
+    try { PANEL.stopPoll(); } catch (e) { }
+    pollPaused = true;
+  }
+  function resumePoll() {
+    if (!pollPaused) return;
+    pollPaused = false;
+    if (PANEL.page === 'portal') {
+      try { PANEL.startPoll(function () { PANEL.refreshCurrentPage(); }, 20000); } catch (e) { }
+    }
+  }
+  function closeForm() {
+    var s = slot(); if (s) s.innerHTML = '';
+    editingQq = '';
+    resumePoll();
+  }
+
+  function formHtml(isEdit) {
+    return '<div class="card" id="acctFormCard"><div class="card-header"><h3>'
+      + (isEdit ? '✏️ 编辑账号' : '＋ 添加账号')
+      + '</h3><button class="btn btn-default" type="button" data-acct-cancel>取消</button></div>'
+      + '<div class="card-body">'
+      + '<div class="cf-field"><label for="acctMode">登录模式</label><select id="acctMode">'
+      + '<option value="napcat">普通版（NapCat）</option>'
+      + '<option value="dual">双端（NapCat + 官方）</option>'
+      + '<option value="official">纯官方版</option></select></div>'
+      + '<div class="cf-field"><label for="acctQQ">机器人 QQ</label>'
+      + '<input id="acctQQ" type="text" inputmode="numeric" placeholder="如 123456789" autocomplete="off"></div>'
+      + '<div class="cf-field"><label for="acctName">昵称</label><input id="acctName" type="text" placeholder="如 依星" autocomplete="off"></div>'
+      + '<div class="cf-field"><label for="acctMaster">主人 QQ（多个用逗号分隔）</label><input id="acctMaster" type="text" autocomplete="off"></div>'
+      + '<div data-acct-sec="napcat">'
+      + '<div class="cf-field"><label for="acctWs">NapCat WebSocket 地址</label><input id="acctWs" type="text" placeholder="ws://127.0.0.1:3001/" autocomplete="off"></div>'
+      + '<div class="cf-field"><label for="acctHttp">NapCat HTTP 地址</label><input id="acctHttp" type="text" placeholder="http://127.0.0.1:3000" autocomplete="off"></div>'
+      + '<div class="cf-field"><label for="acctToken">NapCat access_token（可留空）</label><input id="acctToken" type="text" autocomplete="off"></div></div>'
+      + '<div data-acct-sec="official">'
+      + '<div class="cf-field"><label for="acctAppId">QQ_APP_ID</label><input id="acctAppId" type="text" autocomplete="off"></div>'
+      + '<div class="cf-field"><label for="acctAppSecret">QQ_APP_SECRET</label><input id="acctAppSecret" type="text" autocomplete="off"></div>'
+      + '<div class="cf-field"><label for="acctPG">官方主源群（可选，逗号分隔）</label><input id="acctPG" type="text" autocomplete="off"></div></div>'
+      + '<div class="k-foot" style="margin-top:10px"><button class="btn btn-primary" type="button" data-acct-save>保存</button>'
+      + '<button class="btn btn-default" type="button" data-acct-cancel>取消</button>'
+      + '<span id="acctFormMsg" class="cf-help"></span></div>'
+      + '</div></div>';
+  }
+
+  function syncSections() {
+    var mode = (el('acctMode') || {}).value || 'napcat';
+    var secs = document.querySelectorAll('#acctFormCard [data-acct-sec]');
+    for (var i = 0; i < secs.length; i++) {
+      var s = secs[i].getAttribute('data-acct-sec');
+      var show = (s === 'napcat') ? (mode !== 'official') : (mode !== 'napcat');
+      secs[i].style.display = show ? '' : 'none';
+    }
+  }
+
+  function openForm(data) {
+    var s = slot(); if (!s) return;
+    pausePoll();
+    editingQq = data && data.qq ? String(data.qq) : '';
+    s.innerHTML = formHtml(!!editingQq);
+    if (editingQq) { el('acctQQ').value = editingQq; el('acctQQ').disabled = true; }
+    if (data) {
+      el('acctMode').value = data.mode || 'napcat';
+      el('acctName').value = data.name || '';
+      el('acctMaster').value = (data.master || []).join(', ');
+      el('acctWs').value = data.ws || '';
+      el('acctHttp').value = data.http || '';
+      el('acctToken').value = data.token || '';
+      el('acctAppId').value = data.app_id || '';
+      el('acctAppSecret').value = data.app_secret || '';
+      el('acctPG').value = (data.primary_groups || []).join(', ');
+    } else {
+      el('acctWs').value = 'ws://127.0.0.1:3001/';
+      el('acctHttp').value = 'http://127.0.0.1:3000';
+    }
+    el('acctMode').onchange = syncSections;
+    syncSections();
+    var card = el('acctFormCard');
+    if (card && card.scrollIntoView) { try { card.scrollIntoView({ block: 'nearest' }); } catch (e) { } }
+  }
+
+  function saveForm() {
+    if (busy) return;
+    var v = {
+      qq: el('acctQQ').value.trim(), name: el('acctName').value.trim(),
+      master: el('acctMaster').value, mode: el('acctMode').value,
+      ws: el('acctWs').value.trim(), http: el('acctHttp').value.trim(),
+      token: el('acctToken').value.trim(), app_id: el('acctAppId').value.trim(),
+      app_secret: el('acctAppSecret').value.trim(), primary_groups: el('acctPG').value.trim()
+    };
+    if (!editingQq && !/^\d{5,12}$/.test(v.qq)) { PANEL.toast('QQ 号要 5~12 位数字', 'error'); return; }
+    if (!v.name) { PANEL.toast('昵称不能为空', 'error'); return; }
+    if (!v.master.trim()) { PANEL.toast('主人 QQ 不能为空', 'error'); return; }
+    busy = true;
+    var wasEdit = editingQq;
+    var url = wasEdit ? '/api/accounts/' + encodeURIComponent(wasEdit) + '/edit' : '/api/accounts';
+    post(url, v).then(function (d) {
+      if (!d || !d.ok) throw new Error((d && (d.error || d.message)) || '保存失败');
+      PANEL.toast(wasEdit ? '账号已保存' : '账号已添加', 'success');
+      editingQq = '';
+      busy = false;
+      var s = slot(); if (s) s.innerHTML = '';
+      resumePoll();
+      if (botNum === '__new__' && !wasEdit) {
+        location.href = '/panel/?bot=' + encodeURIComponent(v.qq) + '&page=portal';
+        return;
+      }
+      setTimeout(function () { PANEL.refreshCurrentPage(); }, 500);
+    }).catch(function (e) {
+      busy = false;
+      PANEL.toast('保存失败：' + ((e && e.message) || e), 'error');
+    });
+  }
+
+  function showDeleteMenu(qq, name) {
+    var s = slot(); if (!s) return;
+    pausePoll();
+    editingQq = '';
+    s.innerHTML = '<div class="card" id="acctDelCard"><div class="card-header"><h3>🗑 删除账号：'
+      + esc(name) + '（' + esc(qq) + '）</h3>'
+      + '<button class="btn btn-default" type="button" data-acct-cancel>取消</button></div>'
+      + '<div class="card-body"><div class="k-foot" style="flex-wrap:wrap;gap:8px">'
+      + '<button class="btn btn-default" type="button" data-acct-del-do="disable" data-acct-qq="' + esc(qq) + '">⛔ 停用（不再使用，隐藏）</button>'
+      + '<button class="btn btn-default" type="button" data-acct-del-do="trash" data-acct-qq="' + esc(qq) + '">♻️ 移到回收站（可恢复）</button>'
+      + '<button class="btn btn-default" type="button" data-acct-del-purge data-acct-qq="' + esc(qq) + '">🗑 彻底删除（不可恢复）</button>'
+      + '</div>'
+      + '<div id="acctPurgeBlock" style="display:none;margin-top:12px">'
+      + '<div class="el-tag warning" style="display:block;padding:8px 12px;white-space:normal">彻底删除前建议先备份：<br>'
+      + '① accounts/' + esc(qq) + '/config.json（账号配置）<br>'
+      + '② accounts/' + esc(qq) + '/data/（词库、订阅、记忆、消息库等）<br>'
+      + '③ NapCat 的登录数据 / 配置</div>'
+      + '<div class="cf-field" style="margin-top:8px"><label for="acctPurgeInput">输入 QQ 号 ' + esc(qq) + ' 确认</label>'
+      + '<input id="acctPurgeInput" type="text" autocomplete="off"></div>'
+      + '<button class="btn btn-default" type="button" data-acct-del-purge-confirm data-acct-qq="' + esc(qq) + '" style="color:var(--color-danger)">确认彻底删除</button>'
+      + '</div></div></div>';
+    var card = el('acctDelCard');
+    if (card && card.scrollIntoView) { try { card.scrollIntoView({ block: 'nearest' }); } catch (e) { } }
+  }
+
+  function doSimple(url, okText) {
+    post(url, {}).then(function (d) {
+      if (!d || !d.ok) throw new Error((d && (d.error || d.message)) || '失败');
+      PANEL.toast(okText, 'success');
+      closeForm();
+      setTimeout(function () { PANEL.refreshCurrentPage(); }, 700);
+    }).catch(function (e) { PANEL.toast('失败：' + ((e && e.message) || e), 'error'); });
+  }
+
+  function afterDelete(qq) {
+    closeForm();
+    if (String(botNum) === String(qq)) {
+      fetch('/api/bots').then(function (r) { return r.json(); }).then(function (d) {
+        var bs = ((d && d.bots) || []).filter(function (b) { return !b.disabled; });
+        if (bs.length) location.href = '/panel/?bot=' + encodeURIComponent(String(bs[0].qq || bs[0].num)) + '&page=portal';
+        else location.href = '/panel/?bot=__new__&page=portal';
+      }).catch(function () { location.href = '/panel/?bot=__new__&page=portal'; });
+    } else {
+      setTimeout(function () { PANEL.refreshCurrentPage(); }, 700);
+    }
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target; if (!t || !t.closest) return;
+    var b;
+    if ((b = t.closest('[data-acct-new]'))) { e.preventDefault(); openForm(null); return; }
+    if ((b = t.closest('[data-acct-cancel]'))) { e.preventDefault(); closeForm(); return; }
+    if ((b = t.closest('[data-acct-save]'))) { e.preventDefault(); saveForm(); return; }
+    if ((b = t.closest('[data-acct-edit]'))) {
+      e.preventDefault();
+      var qqEdit = b.getAttribute('data-acct-edit');
+      fetch('/api/accounts/' + encodeURIComponent(qqEdit)).then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d && d.ok) openForm(d);
+          else PANEL.toast('读取账号失败：' + ((d && d.error) || '未知'), 'error');
+        }).catch(function () { PANEL.toast('读取账号失败', 'error'); });
+      return;
+    }
+    if ((b = t.closest('[data-acct-disable]'))) {
+      e.preventDefault();
+      var qqDis = b.getAttribute('data-acct-disable');
+      var nameDis = b.getAttribute('data-acct-name') || qqDis;
+      if (!window.confirm('确定停用「' + nameDis + '」吗？\n停用后这个账号不再使用、默认隐藏（可在「显示已停用」里看到并启用）。')) return;
+      doSimple('/api/accounts/' + encodeURIComponent(qqDis) + '/disable', '已停用：' + nameDis);
+      return;
+    }
+    if ((b = t.closest('[data-acct-enable]'))) {
+      e.preventDefault();
+      var qqEn = b.getAttribute('data-acct-enable');
+      doSimple('/api/accounts/' + encodeURIComponent(qqEn) + '/enable', '已启用');
+      return;
+    }
+    if ((b = t.closest('[data-acct-del]'))) {
+      e.preventDefault();
+      showDeleteMenu(b.getAttribute('data-acct-del'), b.getAttribute('data-acct-name') || '');
+      return;
+    }
+    if ((b = t.closest('[data-acct-del-do]'))) {
+      e.preventDefault();
+      var qqDo = b.getAttribute('data-acct-qq');
+      var kind = b.getAttribute('data-acct-del-do');
+      if (kind === 'disable') {
+        if (!window.confirm('确定停用账号 ' + qqDo + ' 吗？')) return;
+        doSimple('/api/accounts/' + encodeURIComponent(qqDo) + '/disable', '已停用');
+      } else if (kind === 'trash') {
+        if (!window.confirm('确定把账号 ' + qqDo + ' 移到回收站吗？\n（accounts/.trash/ 下，可恢复）')) return;
+        post('/api/accounts/' + encodeURIComponent(qqDo) + '/delete', { mode: 'trash' }).then(function (d) {
+          if (!d || !d.ok) throw new Error((d && (d.error || d.message)) || '失败');
+          PANEL.toast('已移到回收站', 'success');
+          afterDelete(qqDo);
+        }).catch(function (e) { PANEL.toast('失败：' + ((e && e.message) || e), 'error'); });
+      }
+      return;
+    }
+    if ((b = t.closest('[data-acct-del-purge]'))) {
+      e.preventDefault();
+      var pb = el('acctPurgeBlock'); if (pb) pb.style.display = '';
+      return;
+    }
+    if ((b = t.closest('[data-acct-del-purge-confirm]'))) {
+      e.preventDefault();
+      var qqPu = b.getAttribute('data-acct-qq');
+      var inp = el('acctPurgeInput');
+      var v = inp ? inp.value.trim() : '';
+      if (v !== qqPu) { PANEL.toast('请输入 ' + qqPu + ' 确认', 'error'); return; }
+      post('/api/accounts/' + encodeURIComponent(qqPu) + '/delete', { mode: 'purge', confirm_qq: v }).then(function (d) {
+        if (!d || !d.ok) throw new Error((d && (d.error || d.message)) || '失败');
+        PANEL.toast('已彻底删除 ' + qqPu, 'success');
+        afterDelete(qqPu);
+      }).catch(function (e) { PANEL.toast('失败：' + ((e && e.message) || e), 'error'); });
+      return;
+    }
+  });
+
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (!t || !t.matches) return;
+    if (t.matches('[data-acct-show-disabled]')) {
+      var els = document.querySelectorAll('[data-acct-disabled="1"]');
+      for (var i = 0; i < els.length; i++) els[i].style.display = t.checked ? '' : 'none';
+    }
+  });
+
+  window.__acctAutoForm = function () {
+    if (autoShown) return;
+    var s = slot(); if (!s) return;
+    if (!document.querySelector('[data-acct-empty]')) return;
+    if (s.innerHTML.trim()) return;
+    autoShown = true;
+    openForm(null);
+  };
+})();
+
+/* ===== 设置页：顶部分组 tab + 改面板密码（2026-12-25） ===== */
+(function () {
+  document.addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-st-tab-go]') : null;
+    if (!b) return;
+    e.preventDefault();
+    var key = b.getAttribute('data-st-tab-go');
+    var root = b.closest('[data-st-tabs]') || document;
+    var btns = root.querySelectorAll('[data-st-tab-go]');
+    for (var i = 0; i < btns.length; i++) btns[i].classList.toggle('on', btns[i] === b);
+    var secs = document.querySelectorAll('[data-st-tab]');
+    for (var j = 0; j < secs.length; j++) {
+      secs[j].style.display = (key === 'all' || secs[j].getAttribute('data-st-tab') === key) ? '' : 'none';
+    }
+  });
+
+  document.addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('#pwdSaveBtn') : null;
+    if (!b) return;
+    e.preventDefault();
+    var e1 = document.getElementById('pwdNew'), e2 = document.getElementById('pwdNew2');
+    var p1 = e1 ? e1.value : '', p2 = e2 ? e2.value : '';
+    var msg = document.getElementById('pwdMsg');
+    function say(t, bad) { if (msg) { msg.textContent = t; msg.style.color = bad ? 'var(--color-danger)' : 'var(--text-secondary)'; } }
+    if (p1.length < 8) { say('新密码至少 8 位', true); return; }
+    if (p1 !== p2) { say('两次输入的密码不一致', true); return; }
+    if (b.disabled) return;
+    b.disabled = true; say('保存中…');
+    post('/api/panel-password', { password: p1 }).then(function (d) {
+      b.disabled = false;
+      if (!d || !d.ok) { say((d && (d.error || d.message)) || '保存失败', true); return; }
+      say('已保存，下次登录用新密码', false);
+      PANEL.toast('面板密码已修改', 'success');
+      if (e1) e1.value = ''; if (e2) e2.value = '';
+    }).catch(function () { b.disabled = false; say('请求失败', true); });
   });
 })();
 

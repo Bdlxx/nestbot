@@ -490,6 +490,7 @@ input:focus,select:focus,textarea:focus{background:var(--bg-card);border-color:v
 .acct-row .acct-av-ring.green{border-color:var(--color-success)}
 .acct-row .acct-av-ring.red{border-color:var(--color-danger)}
 .acct-row .acct-av-ring.yellow{border-color:var(--color-warning)}
+.acct-row .acct-av-ring.gray{border-color:var(--text-secondary)}
 
 /* ---- 桌面端顶栏 + 账号浮层（Linux 端不会渲染，见 panel.js 的能力探测） ---- */
 /* 账号浮层：贴着左上角账号卡向右弹出（只有多账号端会给它填内容） */
@@ -698,3 +699,7 @@ body,input,textarea,select,pre,code,.log-viewer,.cf-help,.info-table{-webkit-use
 .gd-row.gd-sub .gd-name{font-weight:600;font-size:13px;color:var(--text-regular)}
 .gd-row.gd-sub .gd-en{font-size:11px}
 [data-theme="dark"] .gd-row.gd-sub{border-left-color:#334155}
+#botAvatar.av-ring-green{box-shadow:0 0 0 2px var(--color-success)}
+#botAvatar.av-ring-red{box-shadow:0 0 0 2px var(--color-danger)}
+#botAvatar.av-ring-yellow{box-shadow:0 0 0 2px var(--color-warning)}
+#botAvatar.av-ring-gray{box-shadow:0 0 0 2px var(--text-secondary)}

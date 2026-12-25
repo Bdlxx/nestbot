@@ -36,8 +36,8 @@ def main(argv=None):
     manager = AccountManager(args.root)
     manager.load()
     if not manager.runtimes:
-        print(f"[main_multi] {args.root}/accounts 下没有账号（config.json）")
-        return 1
+        # 2026-12-25：0 账号不再退出，常驻等网页面板「添加账号」后 rescan 拉起
+        print(f"[main_multi] {args.root}/accounts 下还没有账号 —— 等网页面板添加（accountctl rescan 会重扫）")
 
     if args.accounts:
         for qq in list(manager.runtimes):
