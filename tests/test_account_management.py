@@ -263,15 +263,25 @@ class SettingsTabsTest(unittest.TestCase):
     def test_settings_has_top_tabs_safety_and_account(self):
         import ui_pages
         ctx = {"master_qq": ["111"], "admins": [],
-               "settings_meta": {"mode": "napcat"}, "official": False, "bot_num": "111"}
+               "settings_meta": {"mode": "napcat"}, "official": False, "bot_num": "111",
+               "portal_accounts": [
+                   {"num": "111", "qq": "111", "name": "测试号", "state": "running",
+                    "running": True, "mode": "napcat", "mode_label": "普通版", "plugins": [],
+                    "uptime": 5, "error": ""},
+                   {"num": "222", "qq": "222", "name": "旧号", "state": "disabled",
+                    "running": False, "disabled": True, "mode": "napcat",
+                    "mode_label": "普通版", "plugins": [], "uptime": 0, "error": ""}]}
         r = ui_pages.render_page("settings", ctx)
         html = r["html"] if isinstance(r, dict) else r
         for key in ("all", "access", "perm", "safe", "debug", "acct"):
             self.assertIn('data-st-tab-go="' + key + '"', html)
         self.assertIn("pwdNew", html)
         self.assertIn("/api/panel-password", html + " /api/panel-password")  # 接口在 JS 里
-        self.assertIn("管理账号", html)
-        self.assertIn("page=portal", html)
+        self.assertIn("data-acct-new", html)
+        self.assertIn("data-acct-edit", html)
+        self.assertIn("data-acct-del", html)
+        self.assertIn("data-acct-show-disabled", html)
+        self.assertIn("账号管理", html)
 
 
 class PanelPasswordTest(unittest.TestCase):
@@ -361,7 +371,11 @@ class NoAccountStateTest(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         d = r.get_json()
         self.assertTrue(d["ok"])
-        self.assertIn("还没有账号", d["data"]["html"])
+        self.assertIn("还没有可见的账号", d["data"]["html"])
+        # 0 账号也能进设置 → 账号里添加
+        rs = self.client.get("/api/bot/__new__/ui/page/settings")
+        self.assertEqual(rs.status_code, 200)
+        self.assertIn("data-acct-new", rs.get_json()["data"]["html"])
         # 别的页还是 404（0 账号没有仪表盘）
         self.assertEqual(self.client.get("/api/bot/__new__/ui/page/dashboard").status_code, 404)
 

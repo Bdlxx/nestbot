@@ -38,12 +38,18 @@ class PortalPageTest(unittest.TestCase):
         self.assertIn('data-portal-act="start"', html)    # 停止的账号可启
         self.assertIn('data-portal-qq="740979632"', html)
         self.assertIn("进入该账号", html)
+        # 2026-12-25 用户要求：账号总览只留状态+启停；管理（添加/编辑/停用/删除）搬到设置→账号
+        self.assertNotIn("data-acct-new", html)
+        self.assertNotIn("data-acct-edit", html)
+        self.assertNotIn("data-acct-del", html)
+        self.assertNotIn("data-acct-disable", html)
 
     def test_portal_empty(self):
-        html = self.ui.render_page("portal", {"portal_accounts": []})["html"]
-        self.assertIn("还没有账号", html)
-        self.assertIn("data-acct-new", html)
-        self.assertIn("acctFormSlot", html)
+        html = self.ui.render_page("portal", {"portal_accounts": [], "bot_num": "740979632"})["html"]
+        self.assertIn("还没有可见的账号", html)
+        self.assertIn("page=settings", html)
+        self.assertNotIn("data-acct-new", html)
+        self.assertNotIn("acctFormSlot", html)
 
     def test_portal_cards_have_deep_links_and_restart_all(self):
         ctx = {"portal_accounts": [

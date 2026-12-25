@@ -6,7 +6,7 @@
 <title>机器人管理面板</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22><path fill=%22%231E40AF%22 d=%22M12 2l2.9 6.3 6.9.8-5.1 4.7 1.4 6.8L12 17.3 5.9 20.6l1.4-6.8L2.2 9.1l6.9-.8z%22/></svg>">
 <!-- 两端共用的面板样式与外壳（与 Windows 端同一份字节，见 tests/test_dual_end_assets.py） -->
-<link rel="stylesheet" href="panel.css?v=d280dcbd">
+<link rel="stylesheet" href="panel.css?v=fd776a40">
 
 <link rel="stylesheet" href="fonts/harmonyos.css?v=e79919f6">
 <link rel="stylesheet" href="cfg_form.css?v=8d3debfd">
@@ -232,8 +232,7 @@ PANEL.hooks = {
     config: function (sub) { renderPluginList(sub); },
   },
   mounted: {
-    portal: function () { PANEL.startPoll(function () { PANEL.refreshCurrentPage(); }, 20000);
-      try { if (window.__acctAutoForm) window.__acctAutoForm(); } catch (e) { } },
+    portal: function () { PANEL.startPoll(function () { PANEL.refreshCurrentPage(); }, 20000); },
     dashboard: function () { PANEL.startPoll(PANEL.refreshStatusParts, 10000); },
     manage: function () { PANEL.startPoll(PANEL.refreshStatusParts, 10000); },
     groups: function () { PANEL.readGroupsState('groupsState'); },
@@ -983,18 +982,22 @@ document.addEventListener('click', function (e) {
 
 /* ===== 设置页：顶部分组 tab + 改面板密码（2026-12-25） ===== */
 (function () {
+  var cur = 'all';
+  function applySt(key) {
+    if (key) cur = key;
+    var btns = document.querySelectorAll('[data-st-tabs] [data-st-tab-go]');
+    for (var i = 0; i < btns.length; i++) btns[i].classList.toggle('on', btns[i].getAttribute('data-st-tab-go') === cur);
+    var secs = document.querySelectorAll('[data-st-tab]');
+    for (var j = 0; j < secs.length; j++) {
+      secs[j].style.display = (cur === 'all' || secs[j].getAttribute('data-st-tab') === cur) ? '' : 'none';
+    }
+  }
+  window.__stApply = applySt;
   document.addEventListener('click', function (e) {
     var b = e.target && e.target.closest ? e.target.closest('[data-st-tab-go]') : null;
     if (!b) return;
     e.preventDefault();
-    var key = b.getAttribute('data-st-tab-go');
-    var root = b.closest('[data-st-tabs]') || document;
-    var btns = root.querySelectorAll('[data-st-tab-go]');
-    for (var i = 0; i < btns.length; i++) btns[i].classList.toggle('on', btns[i] === b);
-    var secs = document.querySelectorAll('[data-st-tab]');
-    for (var j = 0; j < secs.length; j++) {
-      secs[j].style.display = (key === 'all' || secs[j].getAttribute('data-st-tab') === key) ? '' : 'none';
-    }
+    applySt(b.getAttribute('data-st-tab-go'));
   });
 
   document.addEventListener('click', function (e) {
@@ -1018,7 +1021,7 @@ document.addEventListener('click', function (e) {
     }).catch(function () { b.disabled = false; say('请求失败', true); });
   });
 })();
-
+PANEL.hooks.mounted.settings = function () { try { if (window.__stApply) window.__stApply(); } catch (e) { } };
 PANEL.start();
 </script>
 <script>

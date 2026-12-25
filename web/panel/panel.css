@@ -703,3 +703,11 @@ body,input,textarea,select,pre,code,.log-viewer,.cf-help,.info-table{-webkit-use
 #botAvatar.av-ring-red{box-shadow:0 0 0 2px var(--color-danger)}
 #botAvatar.av-ring-yellow{box-shadow:0 0 0 2px var(--color-warning)}
 #botAvatar.av-ring-gray{box-shadow:0 0 0 2px var(--text-secondary)}
+
+/* 设置 → 账号：账号管理列表（2026-12-25） */
+.acct-mrow{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--border-light,#eef1f6)}
+.acct-mrow:last-of-type{border-bottom:none}
+.acct-mmain{min-width:0;flex:1 1 220px}
+.acct-mname{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600;font-size:14px}
+.acct-meta{color:var(--text-secondary);font-size:12px;margin-top:2px}
+.acct-mops{display:flex;gap:6px;flex-wrap:wrap;align-items:center}

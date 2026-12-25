@@ -2534,6 +2534,7 @@ def _page_ctx(b, num, page):
         ctx['admins'] = st['admins']
         ctx['settings_meta'] = st
         ctx['debug_groups'], ctx['debug_users'] = _debug_targets(b)
+        ctx['portal_accounts'] = _portal_accounts()   # 设置 → 账号：账号管理列表
     return ctx
 
 
@@ -2643,9 +2644,16 @@ def ui_page(num, page):
     页面内容统一由后端生成（web/ui_pages.py），前端只挂载 + 事件委托。
     """
     if _is_new_bot(num):
-        if page != 'portal':
-            return jsonify({'ok': False, 'error': '还没有账号：先到「账号总览」添加账号'}), 404
-        return jsonify({'ok': True, 'data': _ui.render_page('portal', {'portal_accounts': _portal_accounts()})})
+        if page == 'portal':
+            return jsonify({'ok': True, 'data': _ui.render_page(
+                'portal', {'portal_accounts': _portal_accounts(), 'bot_num': num})})
+        if page == 'settings':
+            # 0 账号也能进设置 → 账号里添加（其余设置块用空 ctx）
+            vctx = {'bot_num': num, 'portal_accounts': _portal_accounts(),
+                    'master_qq': [], 'admins': [], 'settings_meta': {'mode': 'napcat'},
+                    'official': False}
+            return jsonify({'ok': True, 'data': _ui.render_page('settings', vctx)})
+        return jsonify({'ok': False, 'error': '还没有账号：先到「设置 → 账号」添加账号'}), 404
     if num not in BOTS: return jsonify({'ok': False, 'error': '无效编号'}), 404
     if page not in _ui.PAGES:
         return jsonify({'ok': False, 'error': f'未知页面: {page}'}), 404

@@ -471,6 +471,59 @@ def _unused_removed():
     pass
 
 
+def _account_manage(ctx):
+    """设置 → 账号：账号的添加 / 编辑 / 停用 / 启用 / 删除（账号总览只留状态 + 启停）。"""
+    accts_all = ctx.get('portal_accounts') or []
+    accts = [a for a in accts_all if not a.get('disabled')]
+    dis = [a for a in accts_all if a.get('disabled')]
+    out = ['<div id="acctFormSlot"></div>',
+           '<div class="card"><div class="card-header"><h3>' + icon_svg('bot', 16) + ' 账号管理</h3>'
+           '<button class="btn btn-primary" type="button" data-acct-new>＋ 添加账号</button></div>'
+           '<div class="card-body">',
+           '<div class="cf-help" style="margin-bottom:6px">'
+           '登录模式可选 普通版 / 双端 / 纯官方版；新账号默认不加载插件。'
+           '停用 = 不再使用（隐藏）；删除可移回收站或彻底删除。</div>']
+    if not accts_all:
+        out.append('<div class="cf-help" style="padding:8px 0">还没有账号 —— 点右上角「＋ 添加账号」。</div>')
+    for a in accts:
+        qq = str(a.get('qq') or a.get('num') or '')
+        name = esc(a.get('name') or qq)
+        st = str(a.get('state') or ('running' if a.get('running') else 'stopped'))
+        run = bool(a.get('running'))
+        tag = 'success' if run else ('danger' if st == 'error' else 'muted')
+        state_txt = _PORTAL_STATE_TXT.get(st, st or '未知')
+        out.append(f'''
+        <div class="acct-mrow" data-acct-row="{esc(qq)}">
+          <div class="acct-mmain">
+            <div class="acct-mname">{name} <span class="el-tag {tag}">{state_txt}</span></div>
+            <div class="acct-meta">QQ {esc(qq)} · {esc(a.get('mode_label') or a.get('mode') or '')} · 已配置插件 {len(a.get('plugins') or [])} 个</div>
+          </div>
+          <div class="acct-mops">
+            <button class="btn btn-default mini" type="button" data-acct-edit="{esc(qq)}">✏️ 编辑</button>
+            <button class="btn btn-default mini" type="button" data-acct-disable="{esc(qq)}" data-acct-name="{name}">⛔ 停用</button>
+            <button class="btn btn-default mini" type="button" data-acct-del="{esc(qq)}" data-acct-name="{name}">🗑 删除</button>
+          </div>
+        </div>''')
+    if dis:
+        out.append('<div style="margin-top:12px;font-size:13px"><label>'
+                   '<input type="checkbox" data-acct-show-disabled> 显示已停用（' + str(len(dis)) + '）</label></div>')
+        for a in dis:
+            qq = str(a.get('qq') or a.get('num') or '')
+            name = esc(a.get('name') or qq)
+            out.append(f'''
+        <div class="acct-mrow" data-acct-disabled="1" data-acct-row="{esc(qq)}" style="display:none">
+          <div class="acct-mmain">
+            <div class="acct-mname">{name} <span class="el-tag muted">已停用</span></div>
+            <div class="acct-meta">QQ {esc(qq)} · 不再使用（启用后回到账号列表）</div>
+          </div>
+          <div class="acct-mops">
+            <button class="btn btn-default mini" type="button" data-acct-enable="{esc(qq)}">▶ 启用</button>
+            <button class="btn btn-default mini" type="button" data-acct-del="{esc(qq)}" data-acct-name="{name}">🗑 删除</button>
+          </div>
+        </div>''')
+    out.append('</div></div>')
+    return ''.join(out)
+
 def _settings(ctx):
     """设置页（2026-11-30 重排）：分区表单，不再拿「项目 / 值」表格装表单。
 
@@ -703,23 +756,15 @@ def _settings(ctx):
         </div>
       </div>"""
 
-    account_card = f"""
-      <div class="card">
-        <div class="card-header"><h3>{icon_svg('bot', 16)} 账号</h3>
-          <span class="st-total">添加 / 编辑 / 停用 / 删除账号</span></div>
-        <div class="card-body">
-          <div class="cf-help" style="margin-bottom:10px">在「账号总览」里管理所有账号：添加（普通版 / 双端 / 纯官方版）、编辑、停用、删除。</div>
-          <a class="btn btn-primary" href="/panel/?bot={esc(str(ctx.get('bot_num') or ''))}&page=portal">🗂 管理账号 →</a>
-        </div>
-      </div>"""
+    account_card = _account_manage(ctx)
 
-    tabs = ('<div class="cf-tabs" data-st-tabs role="tablist">'
-            '<button type="button" class="on" data-st-tab-go="all">全部</button>'
-            '<button type="button" data-st-tab-go="access">接入</button>'
-            '<button type="button" data-st-tab-go="perm">权限</button>'
-            '<button type="button" data-st-tab-go="safe">面板安全</button>'
-            '<button type="button" data-st-tab-go="debug">调试发送</button>'
-            '<button type="button" data-st-tab-go="acct">账号</button>'
+    tabs = ('<div class="cf-nav st-tabs" data-st-tabs role="tablist" aria-label="设置分组" style="margin-bottom:12px">'
+            '<button type="button" role="tab" class="on" data-st-tab-go="all">全部</button>'
+            '<button type="button" role="tab" data-st-tab-go="access">接入</button>'
+            '<button type="button" role="tab" data-st-tab-go="perm">权限</button>'
+            '<button type="button" role="tab" data-st-tab-go="safe">面板安全</button>'
+            '<button type="button" role="tab" data-st-tab-go="debug">调试发送</button>'
+            '<button type="button" role="tab" data-st-tab-go="acct">账号</button>'
             '</div>')
     return (tabs
             + f'<div data-st-tab="access">{mode_card}{cred_card}</div>'
@@ -894,23 +939,19 @@ _PORTAL_STATE_TXT = {'running': '运行中', 'stopped': '已停止', 'starting':
 
 
 def _portal(ctx):
-    """账号总览（门户 dashboard 聚合）：一屏看齐所有账号状态 + 常用操作 + 账号管理。"""
-    accts_all = ctx.get('portal_accounts') or []
-    accts = [a for a in accts_all if not a.get('disabled')]
-    disabled_accts = [a for a in accts_all if a.get('disabled')]
+    """账号总览：所有账号状态 + 启动/停止/重启（账号的增删改在「设置 → 账号」）。"""
+    accts = [a for a in (ctx.get('portal_accounts') or []) if not a.get('disabled')]
     total = len(accts)
     running = sum(1 for a in accts if a.get('running'))
-    slot = '<div id="acctFormSlot"></div>'
-    if not accts_all:
-        return (slot +
-                '<div class="card" data-acct-empty="1"><div class="card-body">'
-                '<b>还没有账号</b> —— 在下面填表单添加第一个账号'
-                '（QQ / 昵称 / 主人 QQ 必填）。'
-                '<div class="k-foot" style="margin-top:10px">'
-                '<button class="btn btn-primary" data-acct-new>＋ 添加账号</button>'
-                '</div></div></div>')
-
-    def _card(a):
+    bn = esc(str(ctx.get('bot_num') or ''))
+    settings_href = f'/panel/?bot={bn}&page=settings'
+    if not accts:
+        return ('<div class="card"><div class="card-body">'
+                '还没有可见的账号 —— 到 <a class="btn btn-default mini" href="' + settings_href + '">'
+                '设置 → 账号</a> 里添加 / 管理账号。'
+                '</div></div>')
+    cards = []
+    for a in accts:
         qq = str(a.get('qq') or a.get('num') or '')
         num = str(a.get('num') or qq)
         name = esc(a.get('name') or qq)
@@ -934,14 +975,11 @@ def _portal(ctx):
             btns.append(f'<button class="btn btn-default" data-portal-act="stop" data-portal-qq="{esc(qq)}" '
                         f'data-portal-label="停止「{name}」">⏹ 停止</button>')
         btns.append(f'<a class="btn btn-default" href="/panel/?bot={esc(num)}">进入该账号 →</a>')
-        manage = (f'<button class="btn btn-default" data-acct-edit="{esc(qq)}">✏️ 编辑</button>'
-                  f'<button class="btn btn-default" data-acct-disable="{esc(qq)}" data-acct-name="{name}">⛔ 停用</button>'
-                  f'<button class="btn btn-default" data-acct-del="{esc(qq)}" data-acct-name="{name}">🗑 删除</button>')
         links = ''.join(
             f'<a class="btn btn-default" href="/panel/?bot={esc(num)}&page={page}">{label}</a>'
             for page, label in (('groups', '群聊管理'), ('logs', '运行日志'), ('config', '插件配置')))
         plugin_title = (f' title="插件：{esc("、".join(str(p) for p in plugins))}"' if plugins else '')
-        return f"""
+        cards.append(f"""
         <section class="dash-kpi" data-portal-card="{esc(num)}" data-portal-qq="{esc(qq)}" data-portal-name="{name}">
           <div class="k-top">{icon_svg('bot', 14)} {name}
             <span class="el-tag {tag}" style="margin-left:auto">{state_txt}</span></div>
@@ -951,54 +989,23 @@ def _portal(ctx):
           {err_html}
           <div class="k-foot" style="margin-top:auto">{''.join(btns)}</div>
           <div class="k-foot" style="margin-top:8px;padding-top:0">{links}</div>
-          <div class="k-foot" style="margin-top:8px;padding-top:0">{manage}</div>
-        </section>"""
-    cards = ''.join(_card(a) for a in accts)
-    disabled_cards = ''
-    for a in disabled_accts:
-        qq = str(a.get('qq') or a.get('num') or '')
-        name = esc(a.get('name') or qq)
-        disabled_cards += f"""
-        <section class="dash-kpi" data-portal-qq="{esc(qq)}" data-portal-name="{name}"
-                 data-acct-disabled="1" style="display:none;opacity:.7">
-          <div class="k-top">{icon_svg('bot', 14)} {name}
-            <span class="el-tag muted" style="margin-left:auto">已停用</span></div>
-          <div class="k-val">已停用</div>
-          <div class="k-meta">QQ {esc(qq)} · 不再使用（想恢复请点「启用」）</div>
-          <div class="k-foot" style="margin-top:auto">
-            <button class="btn btn-primary" data-acct-enable="{esc(qq)}">▶ 启用</button>
-            <button class="btn btn-default" data-acct-del="{esc(qq)}" data-acct-name="{name}">🗑 删除</button>
-          </div>
-        </section>"""
-    toggle = ''
-    if disabled_accts:
-        toggle = ('<div style="margin-top:8px;font-size:13px"><label>'
-                  '<input type="checkbox" data-acct-show-disabled> 显示已停用（'
-                  + str(len(disabled_accts)) + '）</label></div>')
-    total_meta = f'运行中 {running} · 已停止/异常 {total - running}'
-    if disabled_accts:
-        total_meta += f' · 已停用 {len(disabled_accts)}'
+        </section>""")
     return f"""
-      {slot}
       <div class="dash-kpis" style="margin-bottom:14px">
         <section class="dash-kpi">
           <div class="k-top">{icon_svg('dashboard', 14)} 账号总览</div>
           <div class="k-val">{total}<span class="k-sub"> 个账号</span></div>
-          <div class="k-meta">{total_meta}</div>
+          <div class="k-meta">运行中 {running} · 已停止/异常 {total - running}</div>
           <div class="k-foot">
-            <button class="btn btn-primary" data-acct-new>＋ 添加账号</button>
             <button class="btn btn-default" data-portal-restart-all title="依次重启下方全部可见账号">🔄 全部重启</button>
             <button class="btn btn-default" data-refresh>🔄 刷新</button>
           </div>
-          {toggle}
         </section>
       </div>
-      <div class="dash-kpis">{cards}{disabled_cards}</div>
+      <div class="dash-kpis">{''.join(cards)}</div>
       <div class="card"><div class="card-body" style="font-size:12px;color:var(--text-secondary)">
-        在这里可以一次看到全部账号的状态并直接启动/停止/重启；「全部重启」会依次重启下方每个可见账号。
-        每张卡底部的快捷链接可直达该账号的群聊管理 / 运行日志 / 插件配置，
-        点「进入该账号 →」后使用该账号的仪表盘 / 运行管理 等完整面板。
-        「编辑 / 停用 / 删除」管理账号本体；停用的账号默认隐藏，勾「显示已停用」才能看到。
+        在这里可以一次看到全部账号的状态并直接启动 / 停止 / 重启；「全部重启」会依次重启下方每个可见账号。
+        账号的添加 / 编辑 / 停用 / 删除在 <a href="{settings_href}">设置 → 账号</a> 里。
       </div></div>"""
 
 
