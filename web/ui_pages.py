@@ -808,14 +808,14 @@ def _settings(ctx):
       </div>
       <div class="card">
         <div class="card-header"><h3>{icon_svg('lock', 16)} 登录记录</h3>
-          <span class="st-total">最近 25 条（留存于 data/panel_login_log.jsonl）</span></div>
+          <span class="st-total">最近 25 条（留存于 data/panel_login.jsonl）</span></div>
         <div class="card-body">
           {_ltable}
         </div>
       </div>
       <div class="card">
         <div class="card-header"><h3>{icon_svg('lock', 16)} 访问日志</h3>
-          <span class="st-total">最近 25 条（留存于 data/panel_access_log.jsonl）</span></div>
+          <span class="st-total">最近 25 条（留存于 data/panel_access.jsonl）</span></div>
         <div class="card-body">
           {_atable}
         </div>
