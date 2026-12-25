@@ -736,12 +736,47 @@ def _settings(ctx):
         </div>
       </div>"""
 
-    # ---------- 面板安全：改面板密码（2026-12-25） ----------
+    # ---------- 面板安全：改面板密码 + 访问安全 + 登录/访问日志（2026-12-25） ----------
+    sec = ctx.get('panel_security') or {}
+    sec_local = bool(sec.get('local_bypass', True))
+    sec_default = bool(sec.get('password_is_default'))
+    _mlbl = {'password': '密码登录', 'remember': '记住设备', 'local': '本机免密',
+             'token': '一次性令牌', 'logout': '退出登录'}
+    _lrows = ''
+    for r in (sec.get('logins') or []):
+        _ok = bool(r.get('ok'))
+        _lrows += ('<tr><td>' + esc(str(_fmt_ts(r.get('ts') or 0))) + '</td><td>' + esc(str(r.get('ip') or ''))
+                   + '</td><td>' + esc(str(_mlbl.get(r.get('method'), r.get('method') or '')))
+                   + '</td><td><code title="' + esc(str(r.get('ua') or '')) + '">' + esc(str(r.get('fp') or '')) + '</code>'
+                   + (' <span class="el-tag success">成功</span>' if _ok else ' <span class="el-tag danger">失败</span>')
+                   + (' <span class="cf-help">' + esc(str(r.get('note') or '')) + '</span>' if r.get('note') else '')
+                   + '</td></tr>')
+    _arows = ''
+    for r in (sec.get('access') or []):
+        _arows += ('<tr><td>' + esc(str(_fmt_ts(r.get('ts') or 0))) + '</td><td>' + esc(str(r.get('ip') or ''))
+                   + '</td><td>' + esc(str(r.get('method') or '')) + '</td><td><code>' + esc(str(r.get('path') or ''))
+                   + '</code></td><td>' + esc(str(r.get('status') or '')) + '</td></tr>')
+    _devrows = ''
+    for d in (sec.get('devices') or []):
+        _devrows += ('<tr><td>' + esc(str(d.get('name') or '')) + '</td><td>' + esc(str(_fmt_ts(d.get('created') or 0)))
+                     + '</td><td>' + esc(str(_fmt_ts(d.get('last') or 0))) + '</td><td>' + esc(str(d.get('ip') or ''))
+                     + '</td><td><code>' + esc(str(d.get('fp') or '')) + '</code></td>'
+                     + '<td><button class="btn btn-default mini" type="button" data-device-revoke="'
+                     + esc(str(d.get('id') or '')) + '">撤销</button></td></tr>')
+    _ltable = ('<table class="sec-table"><thead><tr><th>时间</th><th>IP</th><th>方式</th><th>设备指纹</th></tr></thead><tbody>'
+               + _lrows + '</tbody></table>') if _lrows else '<div class="cf-help">还没有登录记录。</div>'
+    _atable = ('<table class="sec-table"><thead><tr><th>时间</th><th>IP</th><th>方法</th><th>路径</th><th>状态</th></tr></thead><tbody>'
+               + _arows + '</tbody></table>') if _arows else '<div class="cf-help">还没有访问日志。</div>'
+    _dtable = ('<table class="sec-table"><thead><tr><th>账号</th><th>记住时间</th><th>最近使用</th><th>IP</th><th>指纹</th><th></th></tr></thead><tbody>'
+               + _devrows + '</tbody></table>') if _devrows else '<div class="cf-help">没有记住的设备（登录时勾「记住这台设备」才会有）。</div>'
+    _dft_warn = ('<div class="el-tag warning" style="display:block;padding:8px 12px;margin-bottom:10px;white-space:normal">'
+                 '你正在使用首次启动时生成的<b>默认密码</b>（只在启动窗口打印过）。建议改成自己的密码。</div>') if sec_default else ''
     safety_card = f"""
       <div class="card">
         <div class="card-header"><h3>{icon_svg('lock', 16)} 面板密码</h3>
           <span class="st-total">登录面板用的密码（与账号无关）</span></div>
         <div class="card-body">
+          {_dft_warn}
           <div class="cf-field">
             <label for="pwdNew">新面板密码</label>
             <input id="pwdNew" type="password" autocomplete="new-password" placeholder="至少 8 位">
@@ -753,6 +788,43 @@ def _settings(ctx):
           <div class="k-foot"><button class="btn btn-primary" type="button" id="pwdSaveBtn">保存新密码</button>
             <span id="pwdMsg" class="cf-help"></span></div>
           <div class="cf-help" style="margin-top:8px">改完立即生效；当前登录不会被踢，下次登录用新密码。</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h3>{icon_svg('lock', 16)} 访问安全</h3>
+          <span class="st-total">本机免密 / 登录通知 / 记住设备</span></div>
+        <div class="card-body">
+          <label class="cf-check" style="display:flex;gap:8px;align-items:center">
+            <input type="checkbox" id="secLocalBypass" {'checked' if sec_local else ''}> 本机免密访问
+          </label>
+          <div class="cf-help" style="margin-top:6px">开启后：来自本机（127.0.0.1 / ::1）的访问直接进入面板，不用输密码；
+            其它地方（公网 / 其它设备）仍然需要密码或「记住这台设备」。</div>
+          <div class="k-foot" style="margin-top:10px">
+            <button class="btn btn-primary" type="button" id="secSaveBtn">保存访问设置</button>
+            <span id="secMsg" class="cf-help"></span>
+          </div>
+          <div class="cf-help" style="margin-top:8px">登录成功会给该账号的主人 QQ 发一条私聊通知（时间 / IP / 设备 / 方式）。</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h3>{icon_svg('lock', 16)} 登录记录</h3>
+          <span class="st-total">最近 25 条（留存于 data/panel_login_log.jsonl）</span></div>
+        <div class="card-body">
+          {_ltable}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h3>{icon_svg('lock', 16)} 访问日志</h3>
+          <span class="st-total">最近 25 条（留存于 data/panel_access_log.jsonl）</span></div>
+        <div class="card-body">
+          {_atable}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h3>{icon_svg('lock', 16)} 记住的设备</h3>
+          <span class="st-total">30 天有效，可撤销</span></div>
+        <div class="card-body">
+          {_dtable}
         </div>
       </div>"""
 

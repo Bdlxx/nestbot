@@ -146,12 +146,14 @@ def ensure_panel_auth(root: str, password: str | None = None,
     if password:
         pws = {_pw.hash_password(password): name}
         changed = True
+        data["password_is_default"] = False
         say("[面板] 已写入指定的面板密码")
     elif not pws:
         alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
         new_password = "".join(secrets.choice(alphabet) for _ in range(12))
         pws = {_pw.hash_password(new_password): name}
         changed = True
+        data["password_is_default"] = True    # 首次登录时提示「改密码 / 继续用默认」
 
     if changed:
         data["passwords"] = pws
@@ -308,7 +310,7 @@ def main(argv=None) -> int:
             if ok:
                 tok = issue_local_login_token(root, accs)
                 if tok:
-                    login_url = panel_url + "#t=" + tok
+                    login_url = panel_url + "panel/#t=" + tok
                 if not args.no_browser:
                     try:
                         webbrowser.open(login_url)

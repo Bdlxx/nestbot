@@ -7,6 +7,9 @@ import socket
 import subprocess
 import shutil
 import time
+import hashlib
+import secrets
+import threading
 from functools import wraps
 from flask import Flask, jsonify, request, send_from_directory, session, redirect
 
@@ -192,11 +195,15 @@ def _session_allows_bot(n):
 def login_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
+        if session.get('authenticated') and _session_expired():
+            session.clear()
+        if not session.get('authenticated'):
+            try:
+                _auto_login()
+            except Exception:
+                pass
         if not session.get('authenticated'):
             return jsonify({'error': '未登录', 'need_login': True}), 401
-        if _session_expired():
-            session.clear()
-            return jsonify({'error': '登录已过期，请重新登录', 'need_login': True}), 401
         # 会话自动续期
         session.permanent = True
         session.modified = True
@@ -1424,6 +1431,351 @@ def _verify_password(pwd):
             return True, name
     return False, None
 
+# ====== 面板安全（2026-12-25）：本地免密 / 记住设备 / 登录日志 / 访问日志 ======
+REMEMBER_COOKIE = 'panel_remember'
+REMEMBER_TTL = 30 * 24 * 3600
+
+
+def _panel_data_path(name):
+    return os.path.join(INSTANCES_ROOT, 'data', name)
+
+
+def _panel_log_add(name, rec, cap=2000):
+    """追加一行 JSONL 日志（登录/访问）；文件过大就裁到最近 cap 行。失败不抛。"""
+    try:
+        p = _panel_data_path('panel_' + name + '.jsonl')
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+        try:
+            if os.path.getsize(p) > 768 * 1024:
+                with open(p, encoding='utf-8') as f:
+                    lines = f.readlines()[-cap:]
+                tmp = p + '.tmp'
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    f.writelines(lines)
+                os.replace(tmp, p)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def _panel_log_tail(name, n=20):
+    try:
+        p = _panel_data_path('panel_' + name + '.jsonl')
+        with open(p, 'rb') as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 128 * 1024))
+            data = f.read().decode('utf-8', 'replace')
+        out = []
+        for ln in data.splitlines():
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                out.append(json.loads(ln))
+            except Exception:
+                pass
+        return out[-n:][::-1]
+    except Exception:
+        return []
+
+
+def _req_ua():
+    try:
+        return (request.headers.get('User-Agent') or '')[:300]
+    except Exception:
+        return ''
+
+
+def _req_fp():
+    """设备指纹：UA + Accept-Language 的短 sha256（只用于日志展示，不参与鉴权）。"""
+    try:
+        raw = (request.headers.get('User-Agent') or '') + '|' + (request.headers.get('Accept-Language') or '')
+    except Exception:
+        raw = ''
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:12]
+
+
+def _panel_login_record(ok, method, name='', note=''):
+    try:
+        _panel_log_add('login', {
+            'ts': time.time(), 'ip': _client_ip(), 'ua': _req_ua(), 'fp': _req_fp(),
+            'ok': bool(ok), 'method': method, 'name': name or '', 'note': note or ''})
+    except Exception:
+        pass
+
+
+def _is_loopback_ip(ip):
+    ip = str(ip or '').strip().lower()
+    return ip in ('::1', '::ffff:127.0.0.1') or ip.startswith('127.')
+
+
+def _is_local_request():
+    return _is_loopback_ip(_client_ip())
+
+
+def _local_bypass_on():
+    try:
+        return bool(load_auth_config().get('local_bypass', True))
+    except Exception:
+        return True
+
+
+def _devices_path():
+    return _panel_data_path('panel_devices.json')
+
+
+def _devices_load():
+    try:
+        with open(_devices_path(), encoding='utf-8') as f:
+            d = json.load(f) or {}
+    except Exception:
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    if not isinstance(d.get('tokens'), dict):
+        d['tokens'] = {}
+    return d
+
+
+def _devices_save(d):
+    try:
+        p = _devices_path()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+        try:
+            os.chmod(tmp, 0o600)
+        except Exception:
+            pass
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def _devices_issue(name):
+    tok = secrets.token_urlsafe(32)
+    h = hashlib.sha256(tok.encode('utf-8')).hexdigest()
+    d = _devices_load()
+    now = time.time()
+    d['tokens'][h] = {'name': name or '', 'created': now, 'last': now,
+                      'ip': _client_ip(), 'ua': _req_ua(), 'fp': _req_fp(),
+                      'exp': now + REMEMBER_TTL}
+    _devices_save(d)
+    return tok
+
+
+def _devices_find(tok):
+    if not tok:
+        return '', None
+    h = hashlib.sha256(tok.encode('utf-8')).hexdigest()
+    d = _devices_load()
+    rec = d['tokens'].get(h)
+    if not isinstance(rec, dict):
+        return '', None
+    try:
+        if float(rec.get('exp') or 0) < time.time():
+            d['tokens'].pop(h, None)
+            _devices_save(d)
+            return '', None
+    except Exception:
+        pass
+    return h, rec
+
+
+def _devices_touch(h):
+    d = _devices_load()
+    rec = d['tokens'].get(h)
+    if isinstance(rec, dict):
+        rec['last'] = time.time()
+        rec['ip'] = _client_ip()
+        rec['fp'] = _req_fp()
+        rec['ua'] = _req_ua()
+        _devices_save(d)
+
+
+def _devices_list():
+    d = _devices_load()
+    out = []
+    now = time.time()
+    for h, rec in (d.get('tokens') or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        try:
+            if float(rec.get('exp') or 0) < now:
+                continue
+        except Exception:
+            continue
+        out.append({'id': h[:12], 'name': rec.get('name') or '',
+                    'created': rec.get('created') or 0,
+                    'last': rec.get('last') or rec.get('created') or 0,
+                    'ip': rec.get('ip') or '', 'ua': rec.get('ua') or '',
+                    'fp': rec.get('fp') or ''})
+    out.sort(key=lambda x: -float(x.get('last') or 0))
+    return out
+
+
+def _devices_revoke(prefix):
+    """按 12 位前缀撤销设备 token；返回撤销个数。"""
+    d = _devices_load()
+    n = 0
+    for h in list(d['tokens']):
+        if h.startswith(str(prefix)):
+            d['tokens'].pop(h, None)
+            n += 1
+    if n:
+        _devices_save(d)
+    return n
+
+
+def _devices_revoke_token(tok):
+    h = hashlib.sha256((tok or '').encode()).hexdigest()
+    d = _devices_load()
+    if h in d['tokens']:
+        d['tokens'].pop(h, None)
+        _devices_save(d)
+        return True
+    return False
+
+
+def _make_session(name, role='master', allowed='*', ttl=86400):
+    session.clear()
+    session.permanent = True
+    session['authenticated'] = True
+    session['bot_name'] = name or ''
+    session['role'] = role
+    session['allowed'] = allowed
+    session['exp'] = time.time() + ttl
+
+
+def _notify_login(bot_name_or_qq, method_label):
+    """登录成功 → 给该账号的 MASTER_QQ 私聊发一条通知（NapCat 通道；失败不影响登录）。"""
+    try:
+        b = None
+        for _n, x in BOTS.items():
+            if str(x.get('qq')) == str(bot_name_or_qq) or x.get('name') == bot_name_or_qq:
+                b = x
+                break
+        if not b:
+            return
+        masters = [m for m in qq_list(b.get('master') or '') if str(m).isdigit()]
+        if not masters:
+            return
+        ip = _client_ip()
+        ua = _req_ua() or '未知设备'
+        fp = _req_fp()
+        from utils import timeutil as _tu
+        ts = _tu.stamp('%Y-%m-%d %H:%M:%S')
+        text = (f"【NestBot 面板登录通知】\n时间：{ts}\n账号：{b.get('name') or bot_name_or_qq}\n"
+                f"方式：{method_label}\nIP：{ip}\n设备：{ua[:120]}\n指纹：{fp}")
+        http, token = _napcat_http_info(b)
+        if not http:
+            return
+
+        def _send():
+            try:
+                import requests
+                for m in masters:
+                    requests.post(f"{http}/send_private_msg",
+                                  params={'access_token': token} if token else None,
+                                  json={'user_id': int(m), 'message': text}, timeout=8)
+            except Exception:
+                pass
+
+        threading.Thread(target=_send, daemon=True).start()
+    except Exception:
+        pass
+
+
+def _auto_login():
+    """未登录时尝试：本地免密 → 记住设备 cookie。成功返回 True。"""
+    if session.get('authenticated'):
+        return True
+    try:
+        if session.get('no_auto'):
+            return False
+        if _local_bypass_on() and _is_local_request():
+            _make_session('本地', 'master', '*', 86400)
+            _panel_login_record(True, 'local', '本地')
+            return True
+        tok = request.cookies.get(REMEMBER_COOKIE) or ''
+        if tok:
+            h, rec = _devices_find(tok)
+            if rec:
+                name = str(rec.get('name') or '')
+                _make_session(name, 'master', '*', 86400)
+                _devices_touch(h)
+                _panel_login_record(True, 'remember', name)
+                _notify_login(name, '记住设备')
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _panel_security_ctx():
+    try:
+        cfg = load_auth_config() or {}
+    except Exception:
+        cfg = {}
+    return {'local_bypass': bool(cfg.get('local_bypass', True)),
+            'password_is_default': bool(cfg.get('password_is_default')),
+            'logins': _panel_log_tail('login', 25),
+            'access': _panel_log_tail('access', 25),
+            'devices': _devices_list()}
+
+
+@app.after_request
+def _panel_access_log_hook(resp):
+    """访问日志：记录 /api/ 与页面请求（跳过大静态文件）。"""
+    try:
+        p = request.path or ''
+        if p.startswith('/api/') or p.startswith('/panel'):
+            ext = os.path.splitext(p)[1].lower()
+            if ext not in ('.js', '.css', '.woff2', '.woff', '.ttf', '.png', '.ico', '.svg'):
+                _panel_log_add('access', {'ts': time.time(), 'ip': _client_ip(),
+                                          'method': request.method, 'path': p[:300],
+                                          'status': int(getattr(resp, 'status_code', 0) or 0)})
+    except Exception:
+        pass
+    return resp
+
+
+@app.route('/api/panel-security', methods=['GET', 'POST'])
+@login_required
+def panel_security_api():
+    if request.method == 'GET':
+        return jsonify(_panel_security_ctx())
+    data = request.get_json(silent=True) or {}
+    cfg = load_auth_config() or {}
+    changed = False
+    if 'local_bypass' in data:
+        cfg['local_bypass'] = bool(data.get('local_bypass'))
+        changed = True
+    if data.get('keep_default') is True:
+        cfg['password_is_default'] = False
+        changed = True
+    if changed:
+        if not _save_auth_config(cfg):
+            return jsonify({'ok': False, 'error': '写入面板配置失败'}), 500
+    sc = _panel_security_ctx()
+    return jsonify({'ok': True, 'local_bypass': sc['local_bypass'],
+                    'password_is_default': sc['password_is_default']})
+
+
+@app.route('/api/panel-devices/<sid>/revoke', methods=['POST'])
+@login_required
+def panel_device_revoke(sid):
+    if (session.get('role') or 'master') != 'master':
+        return jsonify({'ok': False, 'error': '只有主人可以撤销设备'}), 403
+    n = _devices_revoke(str(sid))
+    return jsonify({'ok': True, 'revoked': n})
+
+
 def _bot_path(bot_name):
     """通用面板路径（仓库不内置具体实例页面）"""
     return 'panel'
@@ -1444,6 +1796,7 @@ def portal_login():
     ok, bot_name = _verify_password(pwd)
     if ok:
         _record_login_attempt(client_ip, success=True)
+        _panel_login_record(True, 'password', bot_name)
         session.clear()
         session.permanent = True
         session['authenticated'] = True
@@ -1458,16 +1811,28 @@ def portal_login():
                 num = n
                 break
         if not BOTS:
-            # 2026-12-25：还没有账号 → 直接进「账号总览」空态（那里有添加账号表单）
-            return jsonify({'success': True, 'message': f'正在进入{bot_name}面板',
-                            'redirect': f'/panel/?bot={NEW_BOT_ID}&page=portal'}), 200
-        if num is None:
-            num = CURRENT_BOT
-        path = _bot_path(bot_name)
-        return jsonify({'success': True, 'message': f'正在进入{bot_name}面板',
-                        'redirect': f'/{path}/?bot={num}'}), 200
+            resp = jsonify({'success': True, 'message': f'正在进入{bot_name}面板',
+                            'redirect': f'/panel/?bot={NEW_BOT_ID}&page=portal'})
+        else:
+            if num is None:
+                num = CURRENT_BOT
+            path = _bot_path(bot_name)
+            resp = jsonify({'success': True, 'message': f'正在进入{bot_name}面板',
+                            'redirect': f'/{path}/?bot={num}'})
+        try:
+            if data.get('remember'):
+                tok = _devices_issue(bot_name)
+                xf = request.headers.get('X-Forwarded-Proto') or ''
+                resp.set_cookie(REMEMBER_COOKIE, tok, max_age=REMEMBER_TTL,
+                                httponly=True, samesite='Lax', path='/',
+                                secure=bool(request.is_secure or xf == 'https'))
+            _notify_login(bot_name, '密码登录')
+        except Exception:
+            pass
+        return resp
     else:
         _record_login_attempt(client_ip, success=False)
+        _panel_login_record(False, 'password', '', '密码错误')
         time.sleep(1)  # 防时序攻击
         return jsonify({'success': False, 'message': '密码错误'}), 200
 
@@ -1503,6 +1868,7 @@ def panel_token_login():
         _record_login_attempt(client_ip, success=False)
         return jsonify({'ok': False, 'message': '该令牌对应的实例不存在'}), 404
     _record_login_attempt(client_ip, success=True)
+    _panel_login_record(True, 'token', (BOTS.get(num) or {}).get('name') or '', '')
     session.clear()
     session.permanent = True
     session['authenticated'] = True
@@ -1517,6 +1883,13 @@ def panel_token_login():
 
 @app.route('/api/check-auth')
 def check_auth():
+    if session.get('authenticated') and _session_expired():
+        session.clear()
+    if not session.get('authenticated'):
+        try:
+            _auto_login()
+        except Exception:
+            pass
     if session.get('authenticated'):
         if _session_expired():
             session.clear()
@@ -1543,6 +1916,8 @@ def panel_password_change():
     hit = [k for k, v in pw.items() if v == name]
     if not hit:
         hit = list(pw.keys())[:1]
+        if hit:
+            name = pw.get(hit[0]) or name    # 本地免密 / 记住设备的 session 名不是密码条目的 name
     if hit:
         for k in hit:
             pw.pop(k, None)
@@ -1550,6 +1925,7 @@ def panel_password_change():
         name = name or 'admin'
     pw[_pw.hash_password(newpwd)] = name
     cfg['passwords'] = pw
+    cfg['password_is_default'] = False
     if not _save_auth_config(cfg):
         return jsonify({'ok': False, 'error': '写入面板配置失败'}), 500
     PASSWORDS = pw
@@ -1558,8 +1934,21 @@ def panel_password_change():
 
 @app.route('/api/logout', methods=['POST'])
 def do_logout():
+    tok = request.cookies.get(REMEMBER_COOKIE) or ''
+    if tok:
+        try:
+            _devices_revoke_token(tok)
+        except Exception:
+            pass
+    try:
+        _panel_login_record(True, 'logout', session.get('bot_name') or '', '退出登录')
+    except Exception:
+        pass
     session.clear()
-    return jsonify({'success': True, 'message': '已退出登录'})
+    session['no_auto'] = True      # 退出后别被“本地免密”立刻又自动登进去
+    resp = jsonify({'success': True, 'message': '已退出登录'})
+    resp.delete_cookie(REMEMBER_COOKIE, path='/')
+    return resp
 
 # ====== 管理接口（需登录） ======
 @app.route('/api/status')
@@ -2535,6 +2924,7 @@ def _page_ctx(b, num, page):
         ctx['settings_meta'] = st
         ctx['debug_groups'], ctx['debug_users'] = _debug_targets(b)
         ctx['portal_accounts'] = _portal_accounts()   # 设置 → 账号：账号管理列表
+        ctx['panel_security'] = _panel_security_ctx()  # 面板安全：本地免密/登录日志/访问日志/设备
     return ctx
 
 

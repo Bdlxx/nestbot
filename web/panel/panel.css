@@ -711,3 +711,10 @@ body,input,textarea,select,pre,code,.log-viewer,.cf-help,.info-table{-webkit-use
 .acct-mname{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600;font-size:14px}
 .acct-meta{color:var(--text-secondary);font-size:12px;margin-top:2px}
 .acct-mops{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+
+/* 设置 → 面板安全：登录/访问日志表 */
+.sec-table{width:100%;border-collapse:collapse;font-size:12px}
+.sec-table th{text-align:left;font-weight:600;color:var(--text-secondary);padding:6px 8px;border-bottom:1px solid var(--border-light,#eef1f6);white-space:nowrap}
+.sec-table td{padding:6px 8px;border-bottom:1px solid var(--border-light,#eef1f6);vertical-align:top;word-break:break-all}
+.sec-table tr:last-child td{border-bottom:none}
+.sec-table code{font-size:11px;color:var(--text-secondary)}

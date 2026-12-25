@@ -182,6 +182,9 @@ body {
       <span class="input-icon">🔑</span>
       <input type="password" id="passwordInput" placeholder="输入管理密码" autofocus>
     </div>
+    <label class="remember-row" style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-secondary);margin:10px 0 2px;cursor:pointer;user-select:none">
+      <input type="checkbox" id="rememberDevice" style="width:auto"> 记住这台设备（30 天免密）
+    </label>
     <button class="btn-login" id="loginBtn" onclick="handleLogin()">
       <span class="spin"></span><span id="loginBtnText">进入管理面板</span>
     </button>
@@ -289,7 +292,8 @@ async function handleLogin() {
   btn.classList.add('loading'); btn.disabled = true;
   document.getElementById('loginBtnText').textContent = '登录中...';
   try {
-    const r = await fetch('/api/portal-login', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({password:pwd}) });
+    const rememberEl = document.getElementById('rememberDevice');
+    const r = await fetch('/api/portal-login', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({password:pwd, remember: !!(rememberEl && rememberEl.checked)}) });
     const _txt = await r.text();
     let d = null;
     try { d = JSON.parse(_txt); } catch (e) { d = null; }
@@ -314,6 +318,11 @@ async function handleLogin() {
 document.getElementById('passwordInput').addEventListener('keydown', function(e) {
   if (e.key === 'Enter') { e.preventDefault(); handleLogin(); }
 });
+
+/* 已有登录态（或本机免密 / 记住设备）→ 直接跳过登录页 */
+fetch('/api/check-auth').then(function (r) { return r.json(); }).then(function (d) {
+  if (d && d.authenticated) { showBots('/panel/?bot=__new__&page=portal'); }
+}).catch(function () {});
 </script>
 </body>
 </html>

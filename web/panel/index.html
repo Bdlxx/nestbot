@@ -6,7 +6,7 @@
 <title>机器人管理面板</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22><path fill=%22%231E40AF%22 d=%22M12 2l2.9 6.3 6.9.8-5.1 4.7 1.4 6.8L12 17.3 5.9 20.6l1.4-6.8L2.2 9.1l6.9-.8z%22/></svg>">
 <!-- 两端共用的面板样式与外壳（与 Windows 端同一份字节，见 tests/test_dual_end_assets.py） -->
-<link rel="stylesheet" href="panel.css?v=fd776a40">
+<link rel="stylesheet" href="panel.css?v=e9ee0f5d">
 
 <link rel="stylesheet" href="fonts/harmonyos.css?v=e79919f6">
 <link rel="stylesheet" href="cfg_form.css?v=8d3debfd">
@@ -1022,6 +1022,78 @@ document.addEventListener('click', function (e) {
   });
 })();
 PANEL.hooks.mounted.settings = function () { try { if (window.__stApply) window.__stApply(); } catch (e) { } };
+
+/* ===== 面板安全：本机免密开关 / 撤销记住设备 / 首次默认密码弹窗（2026-12-25） ===== */
+(function () {
+  document.addEventListener('click', function (e) {
+    var t = e.target; if (!t || !t.closest) return;
+    var sb = t.closest('#secSaveBtn');
+    if (sb) {
+      var cb = document.getElementById('secLocalBypass');
+      var msg = document.getElementById('secMsg');
+      var v = !!(cb && cb.checked);
+      sb.disabled = true;
+      post('/api/panel-security', { local_bypass: v }).then(function (d) {
+        sb.disabled = false;
+        if (d && d.ok) {
+          if (msg) msg.textContent = '已保存：本机免密访问 ' + (d.local_bypass ? '已开启' : '已关闭');
+          if (window.PANEL) PANEL.toast('访问安全设置已保存', 'success');
+        } else if (msg) { msg.textContent = (d && (d.error || d.message)) || '保存失败'; }
+      }).catch(function () { sb.disabled = false; });
+      return;
+    }
+    var dv = t.closest('[data-device-revoke]');
+    if (dv) {
+      var id = dv.getAttribute('data-device-revoke');
+      if (!window.confirm('撤销后，这台设备下次需要重新输入密码登录。确定撤销吗？')) return;
+      post('/api/panel-devices/' + encodeURIComponent(id) + '/revoke', {}).then(function (d) {
+        if (d && d.ok) { PANEL.toast('已撤销 ' + (d.revoked || 0) + ' 台设备', 'success'); setTimeout(function () { PANEL.refreshCurrentPage(); }, 500); }
+        else PANEL.toast('撤销失败', 'error');
+      });
+    }
+  });
+
+  function closeFirstPwd() { var el = document.getElementById('pwdFirstOverlay'); if (el && el.parentNode) el.parentNode.removeChild(el); }
+  function showFirstPwd() {
+    if (document.getElementById('pwdFirstOverlay')) return;
+    var d = document.createElement('div');
+    d.id = 'pwdFirstOverlay';
+    d.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(15,23,42,.45);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px';
+    d.innerHTML = '<div style="background:var(--bg-card);border:1px solid var(--border-color);border-radius:14px;max-width:460px;width:100%;padding:20px 22px;box-shadow:var(--shadow);box-sizing:border-box">'
+      + '<h3 style="margin:0 0 6px">🔐 设置面板密码</h3>'
+      + '<p style="font-size:13px;color:var(--text-secondary);margin:0 0 12px">你正在使用首次启动时生成的<b>默认密码</b>。建议改成你自己的密码，或者继续用默认密码。</p>'
+      + '<div class="cf-field"><label for="fpNewPwd">新密码（至少 8 位）</label><input id="fpNewPwd" type="password" autocomplete="new-password"></div>'
+      + '<div class="cf-field"><label for="fpNewPwd2">再输一次</label><input id="fpNewPwd2" type="password" autocomplete="new-password"></div>'
+      + '<div id="fpPwdMsg" class="cf-help" style="min-height:16px"></div>'
+      + '<div class="k-foot" style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">'
+      + '<button class="btn btn-primary" type="button" id="fpPwdSave">保存新密码</button>'
+      + '<button class="btn btn-default" type="button" id="fpPwdKeep">继续用默认密码</button></div>'
+      + '</div>';
+    document.body.appendChild(d);
+    function msg(t) { var m = document.getElementById('fpPwdMsg'); if (m) m.textContent = t || ''; }
+    document.getElementById('fpPwdSave').onclick = function () {
+      var e1 = document.getElementById('fpNewPwd'), e2 = document.getElementById('fpNewPwd2');
+      var p1 = e1 ? e1.value : '', p2 = e2 ? e2.value : '';
+      if (p1.length < 8) { msg('新密码至少 8 位'); return; }
+      if (p1 !== p2) { msg('两次输入的密码不一致'); return; }
+      post('/api/panel-password', { password: p1 }).then(function (r) {
+        if (r && r.ok) { closeFirstPwd(); if (window.PANEL) PANEL.toast('面板密码已修改', 'success'); }
+        else msg((r && (r.error || r.message)) || '保存失败');
+      }).catch(function () { msg('请求失败'); });
+    };
+    document.getElementById('fpPwdKeep').onclick = function () {
+      post('/api/panel-security', { keep_default: true }).then(function (r) {
+        if (r && r.ok) closeFirstPwd();
+      }).catch(function () { });
+    };
+  }
+  setTimeout(function () {
+    fetch('/api/panel-security').then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (d && d.password_is_default) showFirstPwd(); })
+      .catch(function () { });
+  }, 1500);
+})();
+
 PANEL.start();
 </script>
 <script>
