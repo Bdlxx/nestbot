@@ -484,6 +484,8 @@ input:focus,select:focus,textarea:focus{background:var(--bg-card);border-color:v
 .acct-row.active{background:var(--bg-active);border-color:var(--color-primary-soft,var(--border-light))}
 .acct-row .a-name{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .acct-row .a-sub{font-size:11px;color:var(--text-secondary)}
+.acct-row .acct-av{width:28px;height:28px;border-radius:50%;object-fit:cover;flex-shrink:0;background:var(--bg-input)}
+.acct-row .acct-av-ph{display:flex;align-items:center;justify-content:center;font-size:15px;line-height:1}
 
 /* ---- 桌面端顶栏 + 账号浮层（Linux 端不会渲染，见 panel.js 的能力探测） ---- */
 /* 账号浮层：贴着左上角账号卡向右弹出（只有多账号端会给它填内容） */
