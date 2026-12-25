@@ -64,6 +64,34 @@ class AccountManager:
         self.plugins_dir = os.path.abspath(plugins_dir or os.path.join(self.root, "plugins"))
         self.runtimes = {}
         self._lock = threading.RLock()
+        self._stopped = self._load_desired_stopped()   # 用户主动停止的账号（跨重启保留）
+
+    # ---------- 期望状态（用户主动 stop 记录；跨进程重启保留） ----------
+    def _state_file(self):
+        return os.path.join(self.root, "data", "account_state.json")
+
+    def _load_desired_stopped(self):
+        """上次用户主动停止的账号集合（2026-12-25：updater 重启曾把凛紫也拉起来）。"""
+        try:
+            with open(self._state_file(), encoding="utf-8") as f:
+                d = json.load(f) or {}
+            return {str(x) for x in (d.get("stopped") or [])}
+        except Exception:
+            return set()
+
+    def _save_desired_stopped(self):
+        try:
+            p = self._state_file()
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            tmp = p + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"stopped": sorted(self._stopped)}, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, p)
+        except Exception as e:
+            print(f"[账号] 保存启停状态失败: {type(e).__name__}: {e}")
+
+    def desired_stopped(self, qq):
+        return str(qq) in self._stopped
 
     # ---------- 发现 ----------
     def load(self):
@@ -106,6 +134,10 @@ class AccountManager:
                 return {"ok": False, "error": "该账号正在停止，稍后再试"}
             rt.state = "starting"
             rt.error = ""
+        # 用户主动 start：把「上次主动停止」的标记清掉（期望状态 = running）
+        if qq in self._stopped:
+            self._stopped.discard(qq)
+            self._save_desired_stopped()
         try:
             with use_account(rt.account):
                 rt.plugin_handlers = []
@@ -172,13 +204,16 @@ class AccountManager:
             rt.error = f"{type(e).__name__}: {e}"
             return {"ok": False, "error": rt.error, "account": rt.describe()}
 
-    def stop(self, qq):
+    def stop(self, qq, remember=True):
         qq = str(qq)
         with self._lock:
             rt = self.runtimes.get(qq)
             if rt is None:
                 return {"ok": False, "error": f"未知账号 {qq}"}
             if rt.state == "stopped":
+                if remember and qq not in self._stopped:
+                    self._stopped.add(qq)
+                    self._save_desired_stopped()
                 return {"ok": True, "already": True, "account": rt.describe()}
             rt.state = "stopping"
         host, rt.host = rt.host, None
@@ -202,6 +237,10 @@ class AccountManager:
         rt.plugin_meta_by_handler = {}
         rt.plugin_names = []
         rt.state = "stopped"
+        if remember:
+            # 记下：这是用户主动停止的，进程重启/更新后不要自动拉起
+            self._stopped.add(qq)
+            self._save_desired_stopped()
         print(f"[账号 {qq}] 已停止")
         return {"ok": True, "account": rt.describe()}
 
@@ -215,13 +254,20 @@ class AccountManager:
     def start_all(self):
         out = []
         for qq in list(self.runtimes):
+            if qq in self._stopped:
+                # 用户主动停止过的账号：进程重启/更新后也不自动拉起
+                print(f"[账号 {qq}] 上次是用户停止的，跳过自动启动")
+                out.append({"ok": True, "skipped": True, "reason": "stopped-by-user",
+                            "account": self.runtimes[qq].describe()})
+                continue
             out.append(self.start(qq))
         return out
 
     def stop_all(self):
+        """进程退出时停所有账号 —— 这不算「用户主动停止」，不写期望状态。"""
         for qq in list(self.runtimes):
             try:
-                self.stop(qq)
+                self.stop(qq, remember=False)
             except Exception:
                 pass
 
