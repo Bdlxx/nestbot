@@ -677,10 +677,26 @@ def _settings(ctx):
     dbg_groups = ctx.get('debug_groups') or []
     dbg_users = ctx.get('debug_users') or []
 
-    def _dbg_opts(rows):
-        return ''.join(
-            f'<option value="{esc(r.get("value") or "")}">{esc(r.get("label") or r.get("value") or "")}</option>'
-            for r in rows)
+    def _dbg_items(rows, kind):
+        if not rows:
+            return ('<div class="cf-help" style="padding:8px 0">（没有可选的'
+                    + ('群' if kind == 'group' else '好友') + '）</div>')
+        out = []
+        for r in rows:
+            value = r.get('value') or ''
+            label = r.get('label') or value
+            num = r.get('num') or value
+            avatar = r.get('avatar') or ''
+            if avatar:
+                av = (f'<img class="dbg-av" src="{esc(avatar)}" alt="" loading="lazy" '
+                      f'onerror="this.style.visibility=&#39;hidden&#39;">')
+            else:
+                av = ('<span class="dbg-av dbg-av-ph" aria-hidden="true">'
+                      + ('👥' if kind == 'group' else '👤') + '</span>')
+            out.append(f'<button type="button" class="dbg-item" data-dbg-pick="{esc(value)}">' + av
+                       + f'<span class="dbg-itxt"><span class="dbg-iname">{esc(label)}</span>'
+                       + f'<span class="dbg-iid">{esc(num)}</span></span></button>')
+        return ''.join(out)
 
     dbg_target_ph = ('群 group_openid（可下拉选已知群）' if official else '群号（纯数字）')
     dbg_user_ph = ('用户 openid（可下拉选主人/管理员）' if official else 'QQ 号（纯数字）')
@@ -702,6 +718,8 @@ def _settings(ctx):
                   <option value="official">官方机器人</option>
                 </select>
               </div>"""
+    dbg_group_items = _dbg_items(dbg_groups, 'group')
+    dbg_user_items = _dbg_items(dbg_users, 'private')
     debug_card = f"""
       <div class="card">
         <div class="card-header"><h3>{icon_svg('flask', 16)} 调试发送</h3>
@@ -717,11 +735,12 @@ def _settings(ctx):
             </div>{channel_field}
             <div class="cf-field">
               <label for="dbgTarget">目标</label>
-              <input id="dbgTarget" type="text" list="dbgGroupList" autocomplete="off"
+              <input id="dbgTarget" type="text" autocomplete="off"
                      data-ph-group="{dbg_target_ph}" data-ph-private="{dbg_user_ph}"
                      placeholder="{dbg_target_ph}">
-              <datalist id="dbgGroupList">{_dbg_opts(dbg_groups)}</datalist>
-              <datalist id="dbgUserList">{_dbg_opts(dbg_users)}</datalist>
+              <div class="dbg-picker" data-dbg-picker="group">{dbg_group_items}</div>
+              <div class="dbg-picker" data-dbg-picker="private" hidden>{dbg_user_items}</div>
+              <div class="cf-help" style="margin-top:4px">点下面列表里的头像 / 名字选目标，也可以直接输号码。</div>
             </div>
           </div>
           <div class="cf-field" style="margin-top:12px">

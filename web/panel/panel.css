@@ -718,3 +718,16 @@ body,input,textarea,select,pre,code,.log-viewer,.cf-help,.info-table{-webkit-use
 .sec-table td{padding:6px 8px;border-bottom:1px solid var(--border-light,#eef1f6);vertical-align:top;word-break:break-all}
 .sec-table tr:last-child td{border-bottom:none}
 .sec-table code{font-size:11px;color:var(--text-secondary)}
+
+/* 调试发送：目标选择（头像 + 名字 + 号） */
+.dbg-picker{margin-top:8px;max-height:260px;overflow:auto;border:1px solid var(--border-color);border-radius:10px;background:var(--bg-card)}
+.dbg-picker[hidden]{display:none}
+.dbg-item{display:flex;align-items:center;gap:10px;width:100%;padding:7px 10px;border:none;border-bottom:1px solid var(--border-light,#eef1f6);background:none;cursor:pointer;text-align:left;font:inherit;color:inherit}
+.dbg-item:last-child{border-bottom:none}
+.dbg-item:hover{background:var(--bg-hover,#eef3fb)}
+.dbg-item.on{background:var(--bg-active,#e4edfc)}
+.dbg-av{width:28px;height:28px;border-radius:50%;object-fit:cover;flex-shrink:0;background:var(--bg-input)}
+.dbg-av-ph{display:inline-flex;align-items:center;justify-content:center;font-size:14px}
+.dbg-itxt{display:flex;flex-direction:column;min-width:0}
+.dbg-iname{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.dbg-iid{font-size:11px;color:var(--text-secondary)}

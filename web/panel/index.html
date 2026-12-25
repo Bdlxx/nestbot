@@ -6,7 +6,7 @@
 <title>机器人管理面板</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22><path fill=%22%231E40AF%22 d=%22M12 2l2.9 6.3 6.9.8-5.1 4.7 1.4 6.8L12 17.3 5.9 20.6l1.4-6.8L2.2 9.1l6.9-.8z%22/></svg>">
 <!-- 两端共用的面板样式与外壳（与 Windows 端同一份字节，见 tests/test_dual_end_assets.py） -->
-<link rel="stylesheet" href="panel.css?v=e9ee0f5d">
+<link rel="stylesheet" href="panel.css?v=af83b37e">
 
 <link rel="stylesheet" href="fonts/harmonyos.css?v=e79919f6">
 <link rel="stylesheet" href="cfg_form.css?v=8d3debfd">
@@ -331,6 +331,17 @@ function loadPlugins() {
 }
 
 /* ---------------- 设置页：调试发送（群聊/私聊） ---------------- */
+document.addEventListener('click', function (e) {
+  const b = e.target && e.target.closest ? e.target.closest('[data-dbg-pick]') : null;
+  if (!b) return;
+  const t = PANEL.$('dbgTarget');
+  if (t) { t.value = b.getAttribute('data-dbg-pick') || ''; }
+  const pick = b.closest('[data-dbg-picker]');
+  if (pick) {
+    const all = pick.querySelectorAll('.dbg-item');
+    for (let i = 0; i < all.length; i++) all[i].classList.toggle('on', all[i] === b);
+  }
+});
 function bindDebugPanel() {
   const btn = PANEL.$('dbgSendBtn');
   if (!btn || btn._bound) return;
@@ -344,8 +355,11 @@ function bindDebugPanel() {
   function syncMode() {
     if (!modeEl || !targetEl) return;
     const group = modeEl.value === 'group';
-    targetEl.setAttribute('list', group ? 'dbgGroupList' : 'dbgUserList');
     targetEl.placeholder = (group ? targetEl.dataset.phGroup : targetEl.dataset.phPrivate) || '';
+    const picks = document.querySelectorAll('.dbg-picker[data-dbg-picker]');
+    for (let i = 0; i < picks.length; i++) {
+      picks[i].hidden = picks[i].getAttribute('data-dbg-picker') !== (group ? 'group' : 'private');
+    }
   }
   if (modeEl) { modeEl.addEventListener('change', syncMode); syncMode(); }
 
@@ -1021,7 +1035,13 @@ document.addEventListener('click', function (e) {
     }).catch(function () { b.disabled = false; say('请求失败', true); });
   });
 })();
-PANEL.hooks.mounted.settings = function () { try { if (window.__stApply) window.__stApply(); } catch (e) { } };
+(function () {
+  var _prevSettings = PANEL.hooks.mounted.settings;
+  PANEL.hooks.mounted.settings = function () {
+    try { if (_prevSettings) _prevSettings.apply(this, arguments); } catch (e) { }
+    try { if (window.__stApply) window.__stApply(); } catch (e) { }
+  };
+})();
 
 /* ===== 面板安全：本机免密开关 / 撤销记住设备 / 首次默认密码弹窗（2026-12-25） ===== */
 (function () {

@@ -397,5 +397,34 @@ class NoAccountStateTest(unittest.TestCase):
         self.assertIn("bot=__new__", d["redirect"])
 
 
+class DebugPickerTest(unittest.TestCase):
+    """调试发送：群/好友选择列表带头像+名字+号（2026-12-25）。"""
+
+    def _render(self):
+        import ui_pages
+        ctx = {"master_qq": ["111"], "admins": [],
+               "settings_meta": {"mode": "napcat"}, "official": False, "bot_num": "111",
+               "debug_groups": [{"value": "123456", "label": "测试群", "num": "123456",
+                                 "avatar": "https://p.qlogo.cn/gh/123456/123456/"}],
+               "debug_users": [{"value": "456789", "label": "张三", "num": "456789",
+                                "avatar": "https://q1.qlogo.cn/g?b=qq&nk=456789&s=100"}]}
+        r = ui_pages.render_page("settings", ctx)
+        return r["html"] if isinstance(r, dict) else r
+
+    def test_debug_pickers_have_avatar_name_and_number(self):
+        html = self._render()
+        self.assertIn('data-dbg-picker="group"', html)
+        self.assertIn('data-dbg-picker="private"', html)
+        self.assertIn('data-dbg-pick="123456"', html)
+        self.assertIn('data-dbg-pick="456789"', html)
+        self.assertIn('class="dbg-av"', html)
+        self.assertIn("测试群", html)
+        self.assertIn("123456", html)
+        self.assertIn("张三", html)
+        self.assertIn("456789", html)
+        self.assertIn("qlogo.cn", html)
+        self.assertNotIn("<datalist id=\"dbgGroupList\">", html)
+
+
 if __name__ == "__main__":
     unittest.main()

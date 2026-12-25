@@ -1125,6 +1125,21 @@ def _debug_targets(b):
         aliases = {}
     bind = read_json(os.path.join(b.get('dir', ''), 'data', 'qq_bindings.json')) or {}
     canon, bound_users = {}, []
+    _friends = {}
+    if not _is_official(b):
+        try:
+            import requests as _req
+            _bc = read_json(os.path.join(b.get('dir', ''), 'config.json'))
+            _nh = _bc.get('NAPCAT_HTTP', 'http://127.0.0.1:3000')
+            _tk = _bc.get('ACCESS_TOKEN', '')
+            _fl = _req.get(f'{_nh}/get_friend_list', params={'access_token': _tk}, timeout=5).json()
+            if _fl.get('status') == 'ok' and _fl.get('data'):
+                for _x in _fl['data']:
+                    _qq = str(_x.get('user_id') or '')
+                    if _qq:
+                        _friends[_qq] = str(_x.get('nickname') or _x.get('remark') or '')
+        except Exception:
+            _friends = {}
     if isinstance(bind, dict):
         for oid, g in (bind.get('groups') or {}).items():
             if isinstance(g, dict) and g.get('group_id'):
@@ -1135,7 +1150,9 @@ def _debug_targets(b):
             if isinstance(u, dict) and u.get('qq'):
                 qq = str(u['qq'])
                 nick = str(u.get('nickname') or '')
-                bound_users.append({'value': qq, 'label': f"{nick}（{qq}）" if nick else qq})
+                bound_users.append({'value': qq, 'label': f"{nick}（{qq}）" if nick else qq,
+                                    'name': nick or qq, 'num': qq,
+                                    'avatar': f'https://q1.qlogo.cn/g?b=qq&nk={qq}&s=100' if qq.isdigit() else ''})
 
     known = read_json(os.path.join(b.get('dir', ''), 'data', 'qqbot_groups.json')) or {}
     if isinstance(known, dict):
@@ -1153,13 +1170,22 @@ def _debug_targets(b):
         if isinstance(v, dict):
             gids.add(str(k))
 
+    try:
+        _gi = (_toggles_payload(b, []).get('groupInfo') or {})   # 与群聊开关同源：群名/头像
+    except Exception:
+        _gi = {}
     groups, seen = [], set()
     for g in sorted(gids):
         value = canon.get(g, g)
         if value in seen:
             continue
         seen.add(value)
-        groups.append({'value': value, 'label': str(aliases.get(value) or aliases.get(g) or value)})
+        _ginfo = _gi.get(value) or {}
+        _gname = str(_ginfo.get('name') or aliases.get(value) or aliases.get(g) or value)
+        _gav = str(_ginfo.get('avatar') or '')
+        if not _gav and str(value).isdigit():
+            _gav = f'https://p.qlogo.cn/gh/{value}/{value}/'
+        groups.append({'value': value, 'label': _gname, 'num': value, 'avatar': _gav})
 
     users, seen_u = [], set()
     for u in bound_users:
@@ -1174,7 +1200,15 @@ def _debug_targets(b):
             u = str(u).strip()
             if u and u not in seen_u:
                 seen_u.add(u)
-                users.append({'value': u, 'label': u})
+                _nick = _friends.get(u) or ''
+                users.append({'value': u, 'label': _nick or u, 'name': _nick or u, 'num': u,
+                              'avatar': f'https://q1.qlogo.cn/g?b=qq&nk={u}&s=100' if u.isdigit() else ''})
+    # 所有好友（NapCat get_friend_list）也可以作为私聊候选
+    for _qq, _nick in _friends.items():
+        if _qq not in seen_u and _qq.isdigit():
+            seen_u.add(_qq)
+            users.append({'value': _qq, 'label': _nick or _qq, 'name': _nick or _qq, 'num': _qq,
+                          'avatar': f'https://q1.qlogo.cn/g?b=qq&nk={_qq}&s=100'})
     return groups, users
 
 
