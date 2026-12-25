@@ -879,8 +879,10 @@ document.addEventListener('click', function (e) {
     closeForm();
     if (String(botNum) === String(qq)) {
       fetch('/api/bots').then(function (r) { return r.json(); }).then(function (d) {
-        var bs = ((d && d.bots) || []).filter(function (b) { return !b.disabled; });
+        var all = (d && d.bots) || [];
+        var bs = all.filter(function (b) { return !b.disabled; });
         if (bs.length) location.href = '/panel/?bot=' + encodeURIComponent(String(bs[0].qq || bs[0].num)) + '&page=portal';
+        else if (all.length) location.href = '/panel/?bot=' + encodeURIComponent(String(all[0].qq || all[0].num)) + '&page=portal';
         else location.href = '/panel/?bot=__new__&page=portal';
       }).catch(function () { location.href = '/panel/?bot=__new__&page=portal'; });
     } else {
