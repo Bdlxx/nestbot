@@ -710,14 +710,15 @@ def _settings(ctx):
     channel_field = ''
     if mode in ('official', 'dual'):
         channel_field = """
-              <div class="cf-field">
-                <label for="dbgChannel">通道</label>
-                <select id="dbgChannel">
-                  <option value="auto">自动（官方优先）</option>
-                  <option value="napcat">NapCat（普通 QQ）</option>
-                  <option value="official">官方机器人</option>
-                </select>
-              </div>"""
+            <div class="dbg-segwrap">
+              <span class="dbg-seglabel">通道</span>
+              <div class="dbg-seg" role="group" aria-label="通道" data-dbg-seg="channel">
+                <button type="button" class="dbg-seg-btn on" data-dbg-seg-val="auto" title="自动（官方优先，不可用回退 NapCat）">自动</button>
+                <button type="button" class="dbg-seg-btn" data-dbg-seg-val="napcat" title="NapCat（普通 QQ）">NapCat</button>
+                <button type="button" class="dbg-seg-btn" data-dbg-seg-val="official" title="官方机器人">官方</button>
+              </div>
+              <input type="hidden" id="dbgChannel" value="auto">
+            </div>"""
     dbg_group_items = _dbg_items(dbg_groups, 'group')
     dbg_user_items = _dbg_items(dbg_users, 'private')
     debug_card = f"""
@@ -725,23 +726,25 @@ def _settings(ctx):
         <div class="card-header"><h3>{icon_svg('flask', 16)} 调试发送</h3>
           <span class="st-total">让 bot 主动发一条消息，仅本面板可用</span></div>
         <div class="card-body">
-          <div class="dbg-grid">
-            <div class="cf-field">
-              <label for="dbgMode">发送方式</label>
-              <select id="dbgMode">
-                <option value="group">群聊发送</option>
-                <option value="private">私聊发送</option>
-              </select>
-            </div>{channel_field}
-            <div class="cf-field">
-              <label for="dbgTarget">目标</label>
-              <input id="dbgTarget" type="text" autocomplete="off"
-                     data-ph-group="{dbg_target_ph}" data-ph-private="{dbg_user_ph}"
-                     placeholder="{dbg_target_ph}">
-              <div class="dbg-picker" data-dbg-picker="group">{dbg_group_items}</div>
-              <div class="dbg-picker" data-dbg-picker="private" hidden>{dbg_user_items}</div>
-              <div class="cf-help" style="margin-top:4px">点下面列表里的头像 / 名字选目标，也可以直接输号码。</div>
+          <div class="dbg-bar">
+            <div class="dbg-segwrap">
+              <span class="dbg-seglabel">发送方式</span>
+              <div class="dbg-seg" role="group" aria-label="发送方式" data-dbg-seg="mode">
+                <button type="button" class="dbg-seg-btn on" data-dbg-seg-val="group">群聊发送</button>
+                <button type="button" class="dbg-seg-btn" data-dbg-seg-val="private">私聊发送</button>
+              </div>
+              <input type="hidden" id="dbgMode" value="group">
             </div>
+            {channel_field}
+          </div>
+          <div class="cf-field" style="margin-top:12px">
+            <label for="dbgTarget">目标</label>
+            <input id="dbgTarget" type="text" autocomplete="off"
+                   data-ph-group="{dbg_target_ph}" data-ph-private="{dbg_user_ph}"
+                   placeholder="{dbg_target_ph}">
+            <div class="dbg-picker" data-dbg-picker="group">{dbg_group_items}</div>
+            <div class="dbg-picker" data-dbg-picker="private" hidden>{dbg_user_items}</div>
+            <div class="cf-help" style="margin-top:4px">点下面列表里的头像 / 名字选目标，也可以直接输号码。</div>
           </div>
           <div class="cf-field" style="margin-top:12px">
             <label for="dbgText">内容</label>

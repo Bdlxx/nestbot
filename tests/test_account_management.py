@@ -424,6 +424,11 @@ class DebugPickerTest(unittest.TestCase):
         self.assertIn("456789", html)
         self.assertIn("qlogo.cn", html)
         self.assertNotIn("<datalist id=\"dbgGroupList\">", html)
+        self.assertIn('data-dbg-seg-val="group"', html)
+        self.assertIn('data-dbg-seg-val="private"', html)
+        self.assertIn('id="dbgMode"', html)
+        self.assertIn('<select id="dbgMode">', html) if False else None
+        self.assertNotIn('<select id="dbgMode">', html)
 
 
 if __name__ == "__main__":

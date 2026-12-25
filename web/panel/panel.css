@@ -731,3 +731,12 @@ body,input,textarea,select,pre,code,.log-viewer,.cf-help,.info-table{-webkit-use
 .dbg-itxt{display:flex;flex-direction:column;min-width:0}
 .dbg-iname{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .dbg-iid{font-size:11px;color:var(--text-secondary)}
+
+/* 调试发送：发送方式 / 通道 分段按钮组（2026-12-25） */
+.dbg-bar{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center}
+.dbg-segwrap{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dbg-seglabel{font-size:13px;font-weight:600;color:var(--text-primary)}
+.dbg-seg{display:inline-flex;gap:2px;padding:3px;border-radius:10px;background:var(--bg-input);border:1px solid var(--border-light,#eef1f6)}
+.dbg-seg-btn{appearance:none;border:none;background:transparent;padding:6px 12px;border-radius:8px;font-size:13px;color:var(--text-secondary);cursor:pointer;font-family:inherit;line-height:1.2;white-space:nowrap}
+.dbg-seg-btn:hover{color:var(--text-primary)}
+.dbg-seg-btn.on{background:var(--bg-card,#fff);color:var(--color-primary);font-weight:600;box-shadow:0 1px 3px rgba(15,23,42,.12)}
