@@ -2102,6 +2102,62 @@ def bot_settings(num):
     return jsonify({'ok': True, 'msg': note, 'data': instance_settings(b)})
 
 
+def _debug_send_via_official(b, mode, target, text):
+    """官方调试发送：走 bot 的 data/control.sock（复用官方鉴权与被动回复上下文）。返回 dict。"""
+    cfg = read_json(os.path.join(b['dir'], 'config.json')) or {}
+    sock_path = str(cfg.get('QQ_CONTROL_SOCKET') or
+                    os.path.join(b['dir'], 'data', 'control.sock'))
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(30)
+        sock.connect(sock_path)
+        sock.sendall((json.dumps({'action': 'send', 'mode': mode, 'target': target,
+                                  'text': text}, ensure_ascii=False) + '\n').encode('utf-8'))
+        buf = b''
+        while b'\n' not in buf and len(buf) < 65536:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+        sock.close()
+        resp = json.loads(buf.decode('utf-8', 'replace').strip() or '{}')
+        if not isinstance(resp, dict):
+            return {'ok': False, 'error': '官方调试通道返回格式异常'}
+        return resp
+    except (FileNotFoundError, ConnectionRefusedError):
+        return {'ok': False,
+                'error': '官方机器人进程未运行，或调试通道还没就绪（data/control.sock 不存在）'}
+    except socket.timeout:
+        return {'ok': False, 'error': '调试通道超时（bot 没在 30 秒内返回）'}
+    except Exception as e:
+        return {'ok': False, 'error': f'{type(e).__name__}: {e}'}
+
+
+def _debug_send_via_napcat(b, mode, target, text):
+    """NapCat HTTP 调试发送（send_group_msg / send_private_msg）。返回 dict。"""
+    if not str(target).isdigit():
+        return {'ok': False, 'error': 'NapCat 实例的目标必须是纯数字 QQ 号/群号'}
+    http, token = _napcat_http_info(b)
+    action = 'send_group_msg' if mode == 'group' else 'send_private_msg'
+    payload = {'group_id': int(target)} if mode == 'group' else {'user_id': int(target)}
+    payload['message'] = text
+    try:
+        import requests
+        r = requests.post(f"{http}/{action}", params={'access_token': token} if token else None,
+                          json=payload, timeout=15)
+        try:
+            j = r.json()
+        except Exception:
+            j = {}
+        if j.get('status') == 'ok':
+            return {'ok': True, 'message_id': str((j.get('data') or {}).get('message_id') or ''),
+                    'mode': mode, 'target': target}
+        msg = j.get('message') or j.get('wording') or f'HTTP {r.status_code}'
+        return {'ok': False, 'error': str(msg)[:300]}
+    except Exception as e:
+        return {'ok': False, 'error': f'{type(e).__name__}: {e}'}
+
+
 @app.route('/api/bot/<n>/debug-send', methods=['POST'])
 @login_required
 def debug_send(n):
@@ -2130,60 +2186,34 @@ def debug_send(n):
     inst_mode = _mode(b)
     cfg_now = read_json(os.path.join(b['dir'], 'config.json')) or {}
     has_official = inst_mode == 'official' or bool(str(cfg_now.get('QQ_APP_ID') or '').strip())
+
     if channel == 'auto':
-        channel = 'official' if (inst_mode == 'official' or (inst_mode == 'dual' and has_official)) else 'napcat'
-    if channel == 'official' and not has_official:
-        return jsonify({'ok': False, 'error': '这个实例没有配置官方机器人凭据，不能走官方通道'}), 400
+        # 自动：官方优先；dual 官方失败 → 回退 NapCat（与界面提示「不可用会回退」一致）
+        prefer_official = (inst_mode == 'official'
+                           or (inst_mode == 'dual' and has_official))
+        if not prefer_official:
+            return jsonify(_debug_send_via_napcat(b, mode, target, text))
+        resp = _debug_send_via_official(b, mode, target, text)
+        if resp.get('ok'):
+            resp.setdefault('channel', 'official')
+            return jsonify(resp)
+        if inst_mode == 'dual':
+            resp2 = _debug_send_via_napcat(b, mode, target, text)
+            if resp2.get('ok'):
+                resp2['channel'] = 'napcat'
+                resp2['fallback_from'] = 'official'
+                resp2['warning'] = '官方通道失败，已回退 NapCat：' + str(resp.get('error') or '')
+                return jsonify(resp2)
+            return jsonify({'ok': False,
+                            'error': f"官方通道：{resp.get('error')}；NapCat 回退也失败：{resp2.get('error')}"})
+        return jsonify(resp)
 
     if channel == 'official':
-        cfg = read_json(os.path.join(b['dir'], 'config.json'))
-        sock_path = str(cfg.get('QQ_CONTROL_SOCKET') or
-                        os.path.join(b['dir'], 'data', 'control.sock'))
-        try:
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.settimeout(30)
-            sock.connect(sock_path)
-            sock.sendall((json.dumps({'action': 'send', 'mode': mode, 'target': target,
-                                      'text': text}, ensure_ascii=False) + '\n').encode('utf-8'))
-            buf = b''
-            while b'\n' not in buf and len(buf) < 65536:
-                chunk = sock.recv(4096)
-                if not chunk:
-                    break
-                buf += chunk
-            sock.close()
-            resp = json.loads(buf.decode('utf-8', 'replace').strip() or '{}')
-            return jsonify(resp)
-        except (FileNotFoundError, ConnectionRefusedError):
-            return jsonify({'ok': False,
-                            'error': '官方机器人进程未运行，或调试通道还没就绪（data/control.sock 不存在）'})
-        except socket.timeout:
-            return jsonify({'ok': False, 'error': '调试通道超时（bot 没在 30 秒内返回）'})
-        except Exception as e:
-            return jsonify({'ok': False, 'error': f'{type(e).__name__}: {e}'})
+        if not has_official:
+            return jsonify({'ok': False, 'error': '这个实例没有配置官方机器人凭据，不能走官方通道'}), 400
+        return jsonify(_debug_send_via_official(b, mode, target, text))
 
-    # ---- NapCat / OneBot v11 ----
-    if not target.isdigit():
-        return jsonify({'ok': False, 'error': 'NapCat 实例的目标必须是纯数字 QQ 号/群号'}), 400
-    http, token = _napcat_http_info(b)
-    action = 'send_group_msg' if mode == 'group' else 'send_private_msg'
-    payload = {'group_id': int(target)} if mode == 'group' else {'user_id': int(target)}
-    payload['message'] = text
-    try:
-        import requests
-        r = requests.post(f"{http}/{action}", params={'access_token': token} if token else None,
-                          json=payload, timeout=15)
-        try:
-            j = r.json()
-        except Exception:
-            j = {}
-        if j.get('status') == 'ok':
-            return jsonify({'ok': True, 'message_id': str((j.get('data') or {}).get('message_id') or ''),
-                            'mode': mode, 'target': target})
-        msg = j.get('message') or j.get('wording') or f'HTTP {r.status_code}'
-        return jsonify({'ok': False, 'error': str(msg)[:300]})
-    except Exception as e:
-        return jsonify({'ok': False, 'error': f'{type(e).__name__}: {e}'})
+    return jsonify(_debug_send_via_napcat(b, mode, target, text))
 
 
 _LOG_COUNT = {}   # path -> [已统计到的字节数, 行数]（增量统计，避免每次全量 readlines）

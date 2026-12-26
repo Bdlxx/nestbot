@@ -49,6 +49,20 @@ def reset_api_states():
     with _API_STATES_LOCK:
         _API_STATES.clear()
 
+
+def reset_account_state():
+    """账号 stop 时用：把「当前账号」的 api 状态整个换成新的。
+
+    清掉 send_router / delete_handler / prefer_handler / bound_handler /
+    image_uploader / http_backend / echo_callbacks / sent_routes —— 否则停掉后
+    还残留旧 transport 的引用（换登录模式后还会用旧路由）。
+    """
+    from utils.account import current_account_optional
+    acct = current_account_optional()
+    key = acct.qq if acct is not None else "__default__"
+    with _API_STATES_LOCK:
+        _API_STATES[key] = _ApiState()
+
 _B64_RE = re.compile(r"base64://[A-Za-z0-9+/=]{40,}")
 
 

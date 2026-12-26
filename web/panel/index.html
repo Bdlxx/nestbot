@@ -367,9 +367,17 @@ function bindDebugPanel() {
   const resEl = PANEL.$('dbgResult');
   const channelEl = PANEL.$('dbgChannel');
 
+  let _lastMode = null;
   function syncMode() {
     if (!modeEl || !targetEl) return;
     const group = modeEl.value === 'group';
+    /* 切 群聊↔私聊：清掉上一个模式选的/输入的旧目标（同一串数字在两边都可能合法，别误发） */
+    if (_lastMode !== null && _lastMode !== modeEl.value) {
+      if (targetEl.value) targetEl.value = '';
+      const ons = document.querySelectorAll('.dbg-item.on');
+      for (let i = 0; i < ons.length; i++) ons[i].classList.remove('on');
+    }
+    _lastMode = modeEl.value;
     targetEl.placeholder = (group ? targetEl.dataset.phGroup : targetEl.dataset.phPrivate) || '';
     const picks = document.querySelectorAll('.dbg-picker[data-dbg-picker]');
     for (let i = 0; i < picks.length; i++) {
@@ -401,7 +409,7 @@ function bindDebugPanel() {
                                channel: channelEl ? channelEl.value : 'auto' })
       });
       if (d && d.ok) {
-        show('✓ 已发送' + (d.message_id ? '（message_id: ' + d.message_id + '）' : ''), 'ok');
+        show('✓ 已发送' + (d.message_id ? '（message_id: ' + d.message_id + '）' : '') + (d.fallback_from ? '（官方通道失败，已回退 ' + (d.channel || 'napcat') + '）' : ''), 'ok');
         PANEL.toast('调试消息已发送', 'success');
       } else {
         const msg = (d && (d.error || d.message)) || '发送失败';

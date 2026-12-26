@@ -65,6 +65,11 @@ class AccountManager:
         self.runtimes = {}
         self._lock = threading.RLock()
         self._stopped = self._load_desired_stopped()   # 用户主动停止的账号（跨重启保留）
+        self.allowed = None      # --accounts 白名单（None=全部）；load 和 rescan 共用同一过滤
+
+    def set_allowed_accounts(self, qqs):
+        """--accounts：只允许这些 QQ（load/rescan 共用同一过滤）。None/空 = 不限。"""
+        self.allowed = {str(x) for x in qqs} if qqs else None
 
     # ---------- 期望状态（用户主动 stop 记录；跨进程重启保留） ----------
     def _state_file(self):
@@ -105,6 +110,8 @@ class AccountManager:
                 cfg = {}
             if cfg.get("RETIRED") or cfg.get("DISABLED"):
                 continue
+            if self.allowed is not None and str(acct.qq) not in self.allowed:
+                continue
             if not acct.name:
                 acct.name = str(cfg.get("BOT_NAME") or acct.qq)
             rt = AccountRuntime(acct)
@@ -126,6 +133,8 @@ class AccountManager:
             except Exception:
                 cfg = {}
             if cfg.get("RETIRED") or cfg.get("DISABLED"):
+                continue
+            if self.allowed is not None and str(acct.qq) not in self.allowed:
                 continue
             if not acct.name:
                 acct.name = str(cfg.get("BOT_NAME") or acct.qq)
@@ -240,15 +249,16 @@ class AccountManager:
                     # 纯官方版单通道（没有 NapCat；OfficialTransport 直接接 rt.dispatch）
                     try:
                         from transports.official import OfficialTransport
+                        # install_global=True：纯官方没有 DualHost 的 DeliveryRouter，
+                        # 要靠官方 runtime 给本账号装 ws 发送后端（utils.ws / utils.api 都是
+                        # 按 use_account 上下文隔离的，所以只会装到这个账号）。
                         host = OfficialTransport(rt.account.root, rt.dispatch, store=rt.store,
-                                                 load_plugins=False, install_global=False)
+                                                 load_plugins=False, install_global=True)
                         host.start()
                         rt.host = host
                     except (Exception, SystemExit) as e:
                         print(f"[账号 {qq}] 官方单通道启动失败：{type(e).__name__}: {e}")
-                        rt.state = "error"
-                        rt.error = f"官方通道启动失败：{type(e).__name__}: {e}"
-                        return {"ok": False, "error": rt.error, "account": rt.describe()}
+                        raise RuntimeError(f"官方通道启动失败：{type(e).__name__}: {e}")
                 if rt.host is None:
                     from transports.napcat import NapcatTransport
                     ws_url = str(get_config("WS_URL", "ws://127.0.0.1:3001/"))
@@ -262,6 +272,41 @@ class AccountManager:
         except Exception as e:
             import traceback
             traceback.print_exc()
+            # 启动失败回滚：关掉已开的 store / 停掉半启动的 host / 清发送路由
+            try:
+                with use_account(rt.account):
+                    try:
+                        if rt.host is not None:
+                            rt.host.stop()
+                    except Exception:
+                        pass
+                    rt.host = None
+                    try:
+                        if rt.store is not None:
+                            rt.store.close()
+                    except Exception:
+                        pass
+                    rt.store = None
+                    try:
+                        unload_account_plugins(rt.account)
+                    except Exception:
+                        pass
+                    try:
+                        import utils.api as _api
+                        _api.reset_account_state()
+                    except Exception:
+                        pass
+                    try:
+                        import utils.ws as _ws
+                        _ws.set_ws(None)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            rt.plugins = {}
+            rt.plugin_handlers = []
+            rt.plugin_meta_by_handler = {}
+            rt.plugin_names = []
             rt.state = "error"
             rt.error = f"{type(e).__name__}: {e}"
             return {"ok": False, "error": rt.error, "account": rt.describe()}
@@ -279,21 +324,33 @@ class AccountManager:
                 return {"ok": True, "already": True, "account": rt.describe()}
             rt.state = "stopping"
         host, rt.host = rt.host, None
-        try:
-            if host is not None:
-                host.stop()
-        except Exception as e:
-            print(f"[账号 {qq}] 停 transport 出错：{type(e).__name__}: {e}")
-        try:
-            if rt.store is not None:
-                rt.store.close()
-        except Exception as e:
-            print(f"[账号 {qq}] 关 store 出错：{type(e).__name__}: {e}")
-        rt.store = None
-        try:
-            unload_account_plugins(rt.account)
-        except Exception:
-            pass
+        with use_account(rt.account):
+            try:
+                if host is not None:
+                    host.stop()
+            except Exception as e:
+                print(f"[账号 {qq}] 停 transport 出错：{type(e).__name__}: {e}")
+            try:
+                if rt.store is not None:
+                    rt.store.close()
+            except Exception as e:
+                print(f"[账号 {qq}] 关 store 出错：{type(e).__name__}: {e}")
+            rt.store = None
+            try:
+                unload_account_plugins(rt.account)
+            except Exception:
+                pass
+            # 清掉这个账号的发送路由 / 回调 / 撤回记录 / 官方 ws（按上下文，不会误清别的账号）
+            try:
+                import utils.api as _api
+                _api.reset_account_state()
+            except Exception:
+                pass
+            try:
+                import utils.ws as _ws
+                _ws.set_ws(None)
+            except Exception:
+                pass
         rt.plugins = {}
         rt.plugin_handlers = []
         rt.plugin_meta_by_handler = {}

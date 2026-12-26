@@ -118,7 +118,7 @@ class RescanTest(unittest.TestCase):
         self.assertEqual("running", self.mgr.get("444").state)
         self.assertTrue(FakeOfficial.made and FakeOfficial.made[-1].started)
         self.assertFalse(FakeOfficial.made[-1].load_plugins)
-        self.assertFalse(FakeOfficial.made[-1].install_global)
+        self.assertTrue(FakeOfficial.made[-1].install_global)   # 纯官方要靠 install_global 装 ws/http 后端
 
     def test_control_rescan_autostarts_added_account(self):
         srv = AccountControlServer(self.mgr, os.path.join(self.root, "data", "x.sock"))
