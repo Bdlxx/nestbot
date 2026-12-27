@@ -147,6 +147,12 @@ __config_schema__ = {
         "help": "发出「转码」后等待用户发内容的最长时间",
         "default": 300,
     },
+    "setting_add_state_timeout": {
+        "type": "number", "label": "添加词条等待超时", "group": "参数", "advanced": True,
+        "path": "settings.add_state_timeout", "min": 0, "max": 3600, "step": 30, "unit": "秒",
+        "help": "两步式添加词条等待用户输入的最长时间；超时自动丢弃状态（0=不超时）",
+        "default": 300,
+    },
     "setting_favor_add_min": {
         "type": "number", "label": "签到好感度下限（未生效）", "group": "参数", "advanced": True,
         "path": "settings.favor_add_min", "min": 0, "max": 100, "step": 1,
@@ -378,6 +384,23 @@ __config_schema__ = {
         "default": "转码超时，请重新发送「转码」命令",
     },
 
+    "msg_enable_group": {
+        "type": "text", "label": "本群开启回执", "group": "回复模板",
+        "path": "messages.enable_group", "help": "无占位符", "default": "词库已在本群开启",
+    },
+    "msg_enable_global": {
+        "type": "text", "label": "全局开启回执", "group": "回复模板",
+        "path": "messages.enable_global", "help": "无占位符", "default": "词库已开启",
+    },
+    "msg_disable_group": {
+        "type": "text", "label": "本群关闭回执", "group": "回复模板",
+        "path": "messages.disable_group", "help": "无占位符", "default": "词库已在本群关闭",
+    },
+    "msg_disable_global": {
+        "type": "text", "label": "全局关闭回执", "group": "回复模板",
+        "path": "messages.disable_global", "help": "无占位符", "default": "词库已关闭",
+    },
+
     # ---------------- 元数据（自动生成/只读）----------------
     "command_labels": {
         "type": "json", "label": "指令标签映射", "group": "其它",
@@ -572,7 +595,11 @@ DEFAULT_MESSAGES = {
     "query_no_reply": "关键词「[keyword]」暂无回复。",
     "encode_start": "请发送需要转码的内容（图片、表情、语音等）",
     "encode_result": "转码结果：\n[code]\n\n已复制到剪贴板，可直接粘贴使用",
-    "encode_timeout": "转码超时，请重新发送「转码」命令"
+    "encode_timeout": "转码超时，请重新发送「转码」命令",
+    "enable_group": "词库已在本群开启",
+    "enable_global": "词库已开启",
+    "disable_group": "词库已在本群关闭",
+    "disable_global": "词库已关闭"
 }
 
 # ========== 签到/好感度/昵称/排行榜配置 ==========
@@ -1026,7 +1053,7 @@ def _do_add(event, data):
 # 添加词条（一步式精准）
     if raw_msg.startswith(ADD_WORD_COMMAND):
         if raw_msg == ADD_WORD_COMMAND:
-            user_word_add_state[user_id] = {"step": "waiting_keyword"}
+            user_word_add_state[user_id] = {"step": "waiting_keyword", "time": time.time()}
             send_message(event, get_message("add_step1"))
             return True
         else:
@@ -1173,22 +1200,22 @@ registry = CommandRegistry("词库")
 def _cmd_enable(event, raw, kw):
     if event.get("message_type") == "group":
         _pt_set(event.get("group_id"), "wordlib", True)
-        send_message(event, "词库已在本群开启")
+        send_message(event, get_message("enable_group"))
     else:
         _CFG.setdefault("settings", {})["enabled"] = True
         _save()
-        send_message(event, "词库已开启")
+        send_message(event, get_message("enable_global"))
     return True
 
 
 def _cmd_disable(event, raw, kw):
     if event.get("message_type") == "group":
         _pt_set(event.get("group_id"), "wordlib", False)
-        send_message(event, "词库已在本群关闭")
+        send_message(event, get_message("disable_group"))
     else:
         _CFG.setdefault("settings", {})["enabled"] = False
         _save()
-        send_message(event, "词库已关闭")
+        send_message(event, get_message("disable_global"))
     return True
 
 
@@ -1354,49 +1381,55 @@ def handle_message(event: dict, data: dict) -> bool:
     # ========== 两步式词条添加状态 ==========
     if user_id in user_word_add_state:
         state = user_word_add_state[user_id]
-        is_command = any(raw_msg.startswith(cmd) for cmd in [
-            ADD_WORD_COMMAND, DELETE_WORD_COMMAND, QUERY_WORD_COMMAND
-        ])
-        if is_command:
-            del user_word_add_state[user_id]
-        else:
-            if state["step"] == "waiting_keyword":
-                keyword = raw_msg
-                if not keyword:
-                    send_message(event, get_message("keyword_empty"))
+        _timeout = float(setting("add_state_timeout", 300) or 0)
+        if _timeout > 0 and time.time() - float(state.get("time") or 0) > _timeout:
+            del user_word_add_state[user_id]   # 超时：丢弃过期状态，这条消息按正常流程继续
+            state = None
+        if state is not None:
+            is_command = any(raw_msg.startswith(cmd) for cmd in [
+                ADD_WORD_COMMAND, DELETE_WORD_COMMAND, QUERY_WORD_COMMAND
+            ])
+            if is_command:
+                del user_word_add_state[user_id]
+            else:
+                if state["step"] == "waiting_keyword":
+                    keyword = raw_msg
+                    if not keyword:
+                        send_message(event, get_message("keyword_empty"))
+                        return True
+                    user_word_add_state[user_id] = {"step": "waiting_reply", "keyword": keyword, "time": time.time()}
+                    send_message(event, get_message("add_step2"))
                     return True
-                user_word_add_state[user_id] = {"step": "waiting_reply", "keyword": keyword}
-                send_message(event, get_message("add_step2"))
-                return True
-            elif state["step"] == "waiting_reply":
-                keyword = state["keyword"]
-                reply_segments = event.get("message")
-                if not reply_segments:
-                    send_message(event, get_message("reply_empty"))
-                    return True
-                user_word_add_state[user_id] = {
-                    "step": "waiting_mode",
-                    "keyword": keyword,
-                    "reply_segments": reply_segments
-                }
-                send_message(event, get_message("add_step3"))
-                return True
-            elif state["step"] == "waiting_mode":
-                if raw_msg in ["1", "2"]:
-                    mode = "exact" if raw_msg == "1" else "fuzzy"
+                elif state["step"] == "waiting_reply":
                     keyword = state["keyword"]
-                    reply_segments = state["reply_segments"]
-                    if keyword not in wordlib:
-                        wordlib[keyword] = []
-                    wordlib[keyword].append({"content": reply_segments, "mode": mode})
-                    save_data(data)
-                    type_str = "精准" if mode == "exact" else "模糊"
-                    msg_key = "add_success_exact" if mode == "exact" else "add_success_fuzzy"
-                    send_message(event, get_message(msg_key, keyword=keyword, count=len(wordlib[keyword])))
-                    del user_word_add_state[user_id]
-                else:
-                    send_message(event, get_message("mode_invalid"))
-                return True
+                    reply_segments = event.get("message")
+                    if not reply_segments:
+                        send_message(event, get_message("reply_empty"))
+                        return True
+                    user_word_add_state[user_id] = {
+                        "step": "waiting_mode",
+                        "keyword": keyword,
+                        "reply_segments": reply_segments,
+                        "time": time.time()
+                    }
+                    send_message(event, get_message("add_step3"))
+                    return True
+                elif state["step"] == "waiting_mode":
+                    if raw_msg in ["1", "2"]:
+                        mode = "exact" if raw_msg == "1" else "fuzzy"
+                        keyword = state["keyword"]
+                        reply_segments = state["reply_segments"]
+                        if keyword not in wordlib:
+                            wordlib[keyword] = []
+                        wordlib[keyword].append({"content": reply_segments, "mode": mode})
+                        save_data(data)
+                        type_str = "精准" if mode == "exact" else "模糊"
+                        msg_key = "add_success_exact" if mode == "exact" else "add_success_fuzzy"
+                        send_message(event, get_message(msg_key, keyword=keyword, count=len(wordlib[keyword])))
+                        del user_word_add_state[user_id]
+                    else:
+                        send_message(event, get_message("mode_invalid"))
+                    return True
 
     
     # 处理转码等待状态
