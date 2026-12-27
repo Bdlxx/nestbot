@@ -46,8 +46,11 @@ class AccountContextTest(unittest.TestCase):
         with use_account(self.a):
             self.assertEqual(self.a.root, upaths.instance_dir())
             self.assertEqual(os.path.join(self.a.root, "data"), upaths.data_dir())
+            # 2026-12-27：accounts/<QQ> → home 应是上面的 root（旧实现只 dirname 一次 → accounts/）
+            self.assertEqual(self.root, upaths.home_dir())
         with use_account(self.b):
             self.assertEqual(self.b.root, upaths.instance_dir())
+            self.assertEqual(self.root, upaths.home_dir())
 
     def test_current_account_raises_without_context(self):
         self.assertIsNone(current_account_optional())

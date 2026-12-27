@@ -60,5 +60,8 @@ os.replace(tmp, cfg_path)
 
 print("✅ 密码已设置（PBKDF2-HMAC-SHA256）")
 print(f"  Bot: {name}")
-print("  重启面板生效：systemctl restart mybot-api")
+if os.path.isdir(os.path.join(root, "accounts")):
+    print("  重启服务生效：systemctl restart mybot-all")
+else:
+    print("  重启面板生效：systemctl restart mybot-api")
 PY

@@ -246,6 +246,35 @@ def deploy_core(root, dry=False):
     return subprocess.run(cmd, cwd=root).returncode == 0
 
 
+SYSTEMD_DIR = "/etc/systemd/system"
+
+
+def _switch_to_single_service(root):
+    """多账号：旧 mybot-api / online-watch 停用并 disable；给 mybot-all 写 --with-api drop-in。
+
+    2026-12-27 单服务改造：新装由 install.sh 直接写 --with-api；存量服务器靠这里升级到位
+    （只改代码不迁移的话，旧 mybot-api/online-watch 还会在跑，双份告警/抢 8080）。
+    """
+    for old in ("mybot-api", "online-watch"):
+        try:
+            subprocess.run(["systemctl", "disable", "--now", old],
+                           capture_output=True, text=True)
+        except Exception as e:
+            _log(f"  [warn] 停用旧服务 {old} 失败: {type(e).__name__}: {e}")
+    try:
+        dropin_dir = os.path.join(SYSTEMD_DIR, "mybot-all.service.d")
+        os.makedirs(dropin_dir, exist_ok=True)
+        with open(os.path.join(dropin_dir, "with-api.conf"), "w", encoding="utf-8") as f:
+            f.write("[Service]\nExecStart=\nExecStart="
+                    f"{sys.executable} {root}/main_multi.py --root {root} --with-api\n")
+    except Exception as e:
+        _log(f"  [warn] 写 mybot-all --with-api drop-in 失败: {type(e).__name__}: {e}")
+    try:
+        subprocess.run(["systemctl", "daemon-reload"], capture_output=True, text=True)
+    except Exception:
+        pass
+
+
 def restart_services(root, dry=False):
     """重启面板/监控 + 各 bot 单元（systemctl 不存在就跳过，比如本地 Windows）。"""
     if dry or not shutil.which("systemctl"):
@@ -253,7 +282,8 @@ def restart_services(root, dry=False):
         return []
     if is_multi_accounts(root):
         # 2026-12-27：掉线监控 + 网页面板都已并入主程序 main_multi（--with-api）
-        # → 多账号布局只重启 mybot-all；独立 mybot-api / online-watch 不再使用
+        # → 先把旧独立服务停掉 disable、补 --with-api drop-in，再只重启 mybot-all
+        _switch_to_single_service(root)
         units = ["mybot-all"]
     else:
         units = ["mybot-api", "online-watch"]

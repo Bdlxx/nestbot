@@ -332,6 +332,15 @@ def discover_instances() -> dict:
             project_dir = env.get('INST_PROJECT_DIR', f"{INSTANCES_ROOT}/{qq}")
             if not os.path.isdir(project_dir):
                 continue
+            # 2026-12-27：旧 <root>/<QQ>/ 迁移后没有 config.json → 不再算实例（否则删除账号后
+            # registry 还会把它加回 BOTS → 删不掉的幽灵账号）。
+            if not os.path.isfile(os.path.join(project_dir, 'config.json')):
+                continue
+            # accounts/<QQ> 统一交给 2.5 段读实时 config：别让 registry 的旧名/旧 DISABLED
+            # 占住 seen_dirs 把 2.5 段整段跳过（新装 registry 的 INST_PROJECT_DIR 就是 accounts/<QQ>）。
+            if os.path.abspath(project_dir).startswith(
+                    os.path.abspath(os.path.join(INSTANCES_ROOT, 'accounts')) + os.sep):
+                continue
             if project_dir in seen_dirs:
                 continue
             seen_dirs.add(project_dir)
@@ -3549,11 +3558,8 @@ if __name__ == '__main__':
             BOTS = {CURRENT_BOT: only}
     else:
         # 默认模式：选中第一个在线实例（或第一个实例）
-        for n, b in BOTS.items():
-            if os.path.exists(os.path.join(b.get('dir', ''), 'main.py')):
-                CURRENT_BOT = n
-                break
-        else:
-            CURRENT_BOT = list(BOTS)[0] if BOTS else None
+        # 2026-12-27：accounts 布局没有 main.py → 旧判断咬不中；改成看是否在跑（_bot_proc）。
+        CURRENT_BOT = next((n for n, b in BOTS.items()
+                            if not b.get('disabled') and _bot_proc(b)[0]), None)             or next(iter(BOTS), None)
 
     app.run(host=_args.host, port=_args.port, debug=False)

@@ -91,6 +91,12 @@ def _discover(home):
                 names.append((d, nm))
       except Exception:
         pass
+    stopped = set()
+    try:
+        with open(os.path.join(home, "data", "account_state.json"), encoding="utf-8") as f:
+            stopped = {str(x) for x in (json.load(f) or {}).get("stopped") or []}
+    except Exception:
+        stopped = set()
     for d, nm in names:
         if False:
             pass
@@ -102,9 +108,11 @@ def _discover(home):
                 cfg = json.load(f) or {}
         except Exception:
             continue
-        if not isinstance(cfg, dict) or cfg.get("RETIRED"):
+        if not isinstance(cfg, dict) or cfg.get("RETIRED") or cfg.get("DISABLED"):
             continue
         qq = str(cfg.get("BOT_QQ") or nm)
+        if qq in stopped or str(nm) in stopped:
+            continue        # 用户主动停止 → 不列成「未知」
         name = str(cfg.get("BOT_NAME") or nm)
         platform = str(cfg.get("PLATFORM") or "")
         tr = cfg.get("TRANSPORTS") or []

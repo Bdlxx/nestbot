@@ -789,9 +789,29 @@ EOF
 }
 
 # systemd 服务：mybot-all = main_multi.py 一个进程跑所有账号
+# 面板鉴权配置：secret_key 缺失/过短时 web/api.py 会拒绝启动（_require_secret_key）。
+# 多账号单服务（mybot-all --with-api）也依赖它 → 新增账号/后续设置都要先确保存在。
+ensure_panel_config() {
+    mkdir -p /etc/mybot-panel
+    if [ ! -f /etc/mybot-panel/config.json ]; then
+        python3 - <<'PYEOF'
+import json, os, secrets
+p = "/etc/mybot-panel/config.json"
+os.makedirs(os.path.dirname(p), exist_ok=True)
+with open(p, "w", encoding="utf-8") as f:
+    json.dump({"secret_key": secrets.token_urlsafe(48), "passwords": {}},
+              f, indent=2, ensure_ascii=False)
+os.chmod(p, 0o600)
+print("已生成面板配置（secret_key 随机、暂无口令）：", p)
+PYEOF
+        warn "还没有登录口令：运行 bash 脚本/set_password.sh <bot名称> <密码>"
+    fi
+}
+
 multi_install_service() {
     local unit="/etc/systemd/system/mybot-all.service"
     local pybin; pybin=$(command -v python3)
+    ensure_panel_config
     cat > "$unit" <<EOF
 [Unit]
 Description=NestBot 单进程多账号（mybot-all）
@@ -801,7 +821,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=$MULTI_ROOT
-ExecStart=$pybin $MULTI_ROOT/main_multi.py --root $MULTI_ROOT
+ExecStart=$pybin $MULTI_ROOT/main_multi.py --root $MULTI_ROOT --with-api
 Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
@@ -1282,6 +1302,18 @@ post_setup() {
 
     # Web 面板配置
     if tui_yesno "Web面板" "是否为 Web 管理面板配置 systemd 服务？\nWeb 面板用于在浏览器中管理词库配置。"; then
+        # 2026-12-27：多账号 = 单服务 —— 面板由 mybot-all --with-api 托管，
+        # 不再建独立 mybot-api.service（同时存在会抢 8080）。
+        if [ -d "$MULTI_ROOT/accounts" ]; then
+            ensure_panel_config
+            systemctl daemon-reload 2>/dev/null
+            systemctl enable mybot-all.service >/dev/null 2>&1
+            systemctl restart mybot-all.service 2>/dev/null
+            systemctl disable --now mybot-api.service 2>/dev/null || true
+            ok "Web 面板已随 mybot-all（--with-api）提供"
+            info "地址: http://127.0.0.1:8080/（对外用 nginx 反代）"
+            return 0
+        fi
         local web_dir
         web_dir=$(dirname "$SCRIPT_PATH")
 
@@ -1306,22 +1338,7 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
-        # 面板鉴权配置：2026-12-04 起 secret_key 缺失/过短时面板会拒绝启动，
-        # 全新部署必须先把配置备好，否则 restart 之后面板直接退出。
-        mkdir -p /etc/mybot-panel
-        if [ ! -f /etc/mybot-panel/config.json ]; then
-            python3 - <<'PYEOF'
-import json, os, secrets
-p = "/etc/mybot-panel/config.json"
-os.makedirs(os.path.dirname(p), exist_ok=True)
-with open(p, "w", encoding="utf-8") as f:
-    json.dump({"secret_key": secrets.token_urlsafe(48), "passwords": {}},
-              f, indent=2, ensure_ascii=False)
-os.chmod(p, 0o600)
-print("已生成面板配置（secret_key 随机、暂无口令）：", p)
-PYEOF
-            warn "还没有登录口令：运行 bash 脚本/set_password.sh <bot名称> <密码>"
-        fi
+        ensure_panel_config
         systemctl daemon-reload
         systemctl enable mybot-api.service 2>/dev/null
         systemctl restart mybot-api.service 2>/dev/null

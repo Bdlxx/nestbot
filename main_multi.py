@@ -31,10 +31,20 @@ def start_online_watch(manager, stop_event=None):
         spec = importlib.util.spec_from_file_location("nestbot_online_watch", path)
         ow = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ow)
-        if os.path.abspath(manager.root) != os.path.abspath(ow.BASE_DIR):
-            ow.BASE_DIR = manager.root
-            ow.STATE_FILE = os.path.join(manager.root, "data", "online_watch_state.json")
-            ow.LOG_FILE = os.path.join(manager.root, "data", "online_watch.log")
+        root = os.path.abspath(manager.root)
+        if root != os.path.abspath(ow.BASE_DIR):
+            # --root 自定义：所有 import 期按代码根算出来的路径都要跟着改
+            ow.BASE_DIR = root
+            ow.SCRIPT_DIR = os.path.join(root, "脚本")
+            ow.CONFIG_FILE = os.path.join(ow.SCRIPT_DIR, "online_watch.json")
+            ow.STATE_FILE = os.path.join(root, "data", "online_watch_state.json")
+            ow.LOG_FILE = os.path.join(root, "data", "online_watch.log")
+            _ch = ow.DEFAULT_CONFIG["channels"]["qqbot"]
+            _ch["config"] = os.path.join(root, "qqbot", "config.json")
+            _ch["bindings"] = os.path.join(root, "qqbot", "data", "qq_bindings.json")
+        # 2026-12-27：注入账号 runtime state / --accounts 白名单
+        ow._acct_state = lambda qq: (manager.get(qq).state if manager.get(qq) else None)
+        ow._allowed_qq = set(manager.allowed) if manager.allowed else None
         t = threading.Thread(target=ow.run_forever, args=(stop_event,),
                              daemon=True, name="online-watch")
         t.start()
@@ -103,7 +113,9 @@ def main(argv=None):
 
     def _spawn_api():
         env_api = dict(os.environ)
-        env_api.setdefault("ASTERCORE_HOME", manager.root)
+        # 2026-12-27：--root 自定义要覆盖父进程已有值：web/api.py 读 NESTBOT_INSTANCES_ROOT
+        env_api["ASTERCORE_HOME"] = manager.root
+        env_api["NESTBOT_INSTANCES_ROOT"] = manager.root
         return subprocess.Popen([sys.executable, os.path.join(ROOT, "web", "api.py")],
                                 cwd=ROOT, env=env_api)
 
@@ -114,16 +126,22 @@ def main(argv=None):
         except Exception as e:
             print(f"[main_multi] 网页面板启动失败: {type(e).__name__}: {e}")
 
+    next_api_at, api_backoff = 0.0, 1.0
+
     try:
         while not stop_ev.wait(1):
             if api_proc is not None and api_proc.poll() is not None:
-                print(f"[main_multi] 网页面板退出（{api_proc.returncode}），重启…")
-                try:
-                    api_proc = _spawn_api()
-                    print(f"[main_multi] 网页面板已重启（PID {api_proc.pid}）")
-                except Exception as e:
-                    print(f"[main_multi] 网页面板重启失败: {type(e).__name__}: {e}")
-                    api_proc = None
+                # 2026-12-27：最小退避（缺 secret / 8080 被占时别每秒 fork 一次刷日志）
+                if time.monotonic() >= next_api_at:
+                    print(f"[main_multi] 网页面板退出（{api_proc.returncode}），重启…")
+                    try:
+                        api_proc = _spawn_api()
+                        next_api_at = time.monotonic() + api_backoff
+                        api_backoff = min(api_backoff * 2, 30)
+                        print(f"[main_multi] 网页面板已重启（PID {api_proc.pid}）")
+                    except Exception as e:
+                        print(f"[main_multi] 网页面板重启失败: {type(e).__name__}: {e}")
+                        api_proc = None
     finally:
         if api_proc is not None and api_proc.poll() is None:
             try:

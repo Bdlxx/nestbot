@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 
 from utils.account import current_account_optional
 
@@ -15,6 +16,9 @@ CLI_BOT_QQ = None
 # 用 (mtime_ns, size) 做 key：面板保存时是 tmp+replace，mtime 必变；
 # 磁盘上的文件被直接改/删除时也能正确失效。
 _CACHE = {"key": None, "data": {}}
+# 2026-12-27：单进程多账号 —— 这个全局槽会被多个账号线程并发读写；
+# 比较+返回、key+data 的更新都必须在锁内（否则可能返回别的账号的配置）。
+_CACHE_LOCK = threading.RLock()
 
 
 def set_cli_params(bot_name=None, bot_qq=None):
@@ -41,13 +45,16 @@ def load_config():
         st = os.stat(path)
         key = (path, st.st_mtime_ns, st.st_size)
     except OSError:
-        _CACHE["key"], _CACHE["data"] = None, {}
+        with _CACHE_LOCK:
+            _CACHE["key"], _CACHE["data"] = None, {}
         return {}
-    if _CACHE["key"] == key:
-        return _CACHE["data"]
+    with _CACHE_LOCK:
+        if _CACHE["key"] == key:
+            return _CACHE["data"]
     if not os.path.exists(path):
         print("警告：配置文件 config.json 不存在，将使用默认值（空字典）。")
-        _CACHE["key"], _CACHE["data"] = key, {}
+        with _CACHE_LOCK:
+            _CACHE["key"], _CACHE["data"] = key, {}
         return {}
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -57,7 +64,8 @@ def load_config():
     except Exception as e:
         print(f"读取配置文件失败: {e}")
         data = {}
-    _CACHE["key"], _CACHE["data"] = key, data
+    with _CACHE_LOCK:
+        _CACHE["key"], _CACHE["data"] = key, data
     return data
 
 def get_config(key, default=None):

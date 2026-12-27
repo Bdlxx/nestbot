@@ -100,6 +100,10 @@ DEFAULT_CONFIG = {
 }
 
 KIND_LABEL = {"framework": "框架", "napcat": "NapCat 账号", "official": "官方接入"}
+
+# 2026-12-27：嵌入 main_multi 时注入（独立运行/测试时为 None）
+_acct_state = None      # (qq) -> AccountRuntime.state ("running"/"error"/"stopped"...)
+_allowed_qq = None      # --accounts 白名单 set；None = 不限
 # QQ 通道的错误码分类（见 QQ 开放平台「发送单聊消息」文档）
 QQBOT_PERMANENT_CODES = {
     40054004,   # 无好友关系
@@ -316,6 +320,8 @@ def discover_instances(cfg):
             "token": str(bot_cfg.get("ACCESS_TOKEN") or ""),
             "multi": True,
         })
+    if _allowed_qq is not None:
+        out = [x for x in out if str(x.get("qq")) in _allowed_qq]
     return out
 
 
@@ -396,6 +402,15 @@ def check_framework(inst):
     """返回 (online: bool|None, detail: str)。None=无法判定（不告警）。"""
     qq = inst["qq"]
     if inst.get("multi"):
+        if _allowed_qq is not None and str(qq) not in _allowed_qq:
+            return None, "不在 --accounts 白名单"
+        # 2026-12-27：嵌入主程序后先看账号自己的 runtime state（systemd active 不代表账号没挂：
+        # 启动失败 state=error，之前会被当成「在线」永不告警）。
+        ast = _acct_state(qq) if _acct_state else None
+        if ast == "running":
+            return True, "账号 running"
+        if ast in ("error", "stopped", "stopping"):
+            return False, f"账号 {ast}"
         # 单进程多账号：所有账号共享 mybot-all.service（旧 mybot-bot-<qq>.service 已停用）
         state = _systemd_state(qq, unit="mybot-all.service")
         if state:
@@ -711,7 +726,9 @@ def build_alert(inst, kinds, details, prev, fw_detail=None, nc_detail=None):
         "",
         "处理建议：",
         "  · NapCat 掉线：面板「运行管理」→ 查看二维码扫码登录，或重启 NapCat 容器；",
-        "  · 框架掉线：检查 systemctl status mybot-bot-<QQ>.service 与 runtime.log。",
+        ("  · 框架掉线：journalctl -u mybot-all；面板「运行管理」重启账号。"
+         if inst.get("multi") else
+         "  · 框架掉线：检查 systemctl status mybot-bot-<QQ>.service 与 runtime.log。"),
         "",
         "—— BotNest 掉线监控（恢复上线会另发一条）",
     ]

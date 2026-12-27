@@ -162,12 +162,25 @@ class UpdaterTest(unittest.TestCase):
             return R()
 
         from unittest import mock
+        sysdir = os.path.join(self.tmp.name, "etc-systemd")
         with mock.patch.object(self.u.shutil, "which", return_value="/bin/systemctl"), \
+             mock.patch.object(self.u, "SYSTEMD_DIR", sysdir), \
              mock.patch.object(self.u.subprocess, "run", side_effect=fake_run):
             ok = self.u.restart_services(self.root)
         self.assertIn("mybot-all", ok)
         self.assertNotIn("mybot-api", ok, "多账号：面板已并入主程序（--with-api），不再独立重启")
         self.assertFalse(any("mybot-bot-" in str(c) for c in calls))
+        # 2026-12-27：多账号升级要自动停旧服务 + 补 --with-api drop-in（不能只停重启）
+        joined = " ".join(" ".join(c) for c in calls)
+        self.assertIn("disable --now mybot-api", joined)
+        self.assertIn("disable --now online-watch", joined)
+        self.assertIn("daemon-reload", joined)
+        dp = os.path.join(sysdir, "mybot-all.service.d", "with-api.conf")
+        self.assertTrue(os.path.isfile(dp), "多账号升级要写 mybot-all --with-api drop-in")
+        with open(dp, encoding="utf-8") as f:
+            txt = f.read()
+        self.assertIn("--with-api", txt)
+        self.assertIn("main_multi.py", txt)
 
 
     def test_multi_deploy_plugins_syncs_readme_docs(self):
