@@ -166,6 +166,7 @@ class UpdaterTest(unittest.TestCase):
              mock.patch.object(self.u.subprocess, "run", side_effect=fake_run):
             ok = self.u.restart_services(self.root)
         self.assertIn("mybot-all", ok)
+        self.assertNotIn("mybot-api", ok, "多账号：面板已并入主程序（--with-api），不再独立重启")
         self.assertFalse(any("mybot-bot-" in str(c) for c in calls))
 
 

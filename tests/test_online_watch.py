@@ -146,6 +146,9 @@ class AccountsLayoutWatchTest(unittest.TestCase):
             src = f.read()
         self.assertIn("start_online_watch(manager, stop_ev)", src)
         self.assertIn("ow.run_forever", src)
+        self.assertIn("--with-api", src)
+        self.assertIn("web/api.py", src)
+        self.assertIn("_spawn_api", src)
 
 
 if __name__ == "__main__":

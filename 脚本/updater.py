@@ -251,12 +251,12 @@ def restart_services(root, dry=False):
     if dry or not shutil.which("systemctl"):
         _log("（未重启：dry-run 或无 systemctl）")
         return []
-    units = ["mybot-api"]
     if is_multi_accounts(root):
-        # 2026-12-27：掉线监控已并入主程序 main_multi，不再重启独立的 online-watch 服务
-        units.append("mybot-all")
+        # 2026-12-27：掉线监控 + 网页面板都已并入主程序 main_multi（--with-api）
+        # → 多账号布局只重启 mybot-all；独立 mybot-api / online-watch 不再使用
+        units = ["mybot-all"]
     else:
-        units.append("online-watch")
+        units = ["mybot-api", "online-watch"]
         units += [f"mybot-bot-{os.path.basename(d)}" for d, _ in find_instances(root)]
     ok = []
     for u in units:

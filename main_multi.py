@@ -12,6 +12,7 @@
 import argparse
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -49,6 +50,8 @@ def main(argv=None):
     ap.add_argument("--no-ctl", action="store_true", help="不起本地控制口")
     ap.add_argument("--accounts", nargs="*", default=None,
                     help="只启动这些 QQ（默认全部）")
+    ap.add_argument("--with-api", action="store_true",
+                    help="同时拉起网页面板 web/api.py（systemd 单服务：mybot-all 托管 mybot-api）")
     args = ap.parse_args(argv)
     args.root = os.path.abspath(args.root)
 
@@ -96,10 +99,44 @@ def main(argv=None):
 
     start_online_watch(manager, stop_ev)      # 掉线监控（原 online-watch 服务，已并入）
 
+    api_proc = None
+
+    def _spawn_api():
+        env_api = dict(os.environ)
+        env_api.setdefault("ASTERCORE_HOME", manager.root)
+        return subprocess.Popen([sys.executable, os.path.join(ROOT, "web", "api.py")],
+                                cwd=ROOT, env=env_api)
+
+    if args.with_api:
+        try:
+            api_proc = _spawn_api()
+            print(f"[main_multi] 网页面板已随主程序启动（PID {api_proc.pid}）")
+        except Exception as e:
+            print(f"[main_multi] 网页面板启动失败: {type(e).__name__}: {e}")
+
     try:
         while not stop_ev.wait(1):
-            pass
+            if api_proc is not None and api_proc.poll() is not None:
+                print(f"[main_multi] 网页面板退出（{api_proc.returncode}），重启…")
+                try:
+                    api_proc = _spawn_api()
+                    print(f"[main_multi] 网页面板已重启（PID {api_proc.pid}）")
+                except Exception as e:
+                    print(f"[main_multi] 网页面板重启失败: {type(e).__name__}: {e}")
+                    api_proc = None
     finally:
+        if api_proc is not None and api_proc.poll() is None:
+            try:
+                api_proc.terminate()
+            except Exception:
+                pass
+            try:
+                api_proc.wait(timeout=5)
+            except Exception:
+                try:
+                    api_proc.kill()
+                except Exception:
+                    pass
         if srv is not None:
             srv.stop()
         manager.stop_all()
