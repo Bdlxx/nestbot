@@ -852,12 +852,60 @@ def _settings(ctx):
 
     account_card = _account_manage(ctx)
 
+    # ---------------- 渲染：UI 卡片模板（2026-12-27） ----------------
+    _ucc = ctx.get('ui_card_ctx') or {}
+    _ucp = _ucc.get('purposes') or []
+    _uc_error = _ucc.get('error') or ''
+    render_tab_btn = ''
+    render_tab_html = ''
+    if _ucp:
+        _blocks = []
+        for _bp in _ucp:
+            _purpose = str(_bp.get('purpose') or '')
+            _opts = []
+            _previews = []
+            for _t in (_bp.get('templates') or []):
+                _tn = str(_t.get('name') or '')
+                _label = str(_t.get('display_name') or _tn)
+                if _t.get('is_default'):
+                    _label += '（默认）'
+                _sel = ' selected' if _tn == _bp.get('selected') else ''
+                _opts.append('<option value="' + esc(_tn) + '"' + _sel + '>' + esc(_label) + '</option>')
+                _src = ('/api/bot/' + esc(str(ctx.get('bot_num') or ''))
+                        + '/ui-cards/preview/' + esc(_purpose) + '/' + esc(_tn) + '.png')
+                _desc = str(_t.get('description') or '')
+                _previews.append(
+                    '<figure style="margin:0;max-width:300px;flex:1 1 240px">'
+                    '<img src="' + _src + '" loading="lazy" alt="' + esc(_label)
+                    + '" style="width:100%;height:auto;border:1px solid var(--border,#e6ebf3);border-radius:12px;display:block;background:#fff">'
+                    '<figcaption style="font-size:12px;color:var(--text-secondary,#64748b);padding:6px 2px">'
+                    + esc(_label) + ('<br>' + esc(_desc) if _desc else '')
+                    + '</figcaption></figure>')
+            _blocks.append(
+                '<div class="card" style="margin-bottom:12px"><div class="card-header">'
+                '<h3>' + esc(str(_bp.get('label') or _purpose)) + ' <span style="font-weight:400;font-size:12px;color:var(--text-secondary)">'
+                + esc(_purpose) + '</span></h3>'
+                '<select data-ui-card-purpose="' + esc(_purpose) + '" onchange="PANEL.saveUiCardTemplate(this)" '
+                'aria-label="' + esc(str(_bp.get('label') or _purpose)) + ' 模板" style="min-width:160px">'
+                + ''.join(_opts) + '</select></div>'
+                '<div class="card-body"><div style="display:flex;gap:12px;flex-wrap:wrap">'
+                + ''.join(_previews) + '</div></div></div>')
+        render_tab_btn = '<button type="button" role="tab" data-st-tab-go="render">渲染</button>'
+        render_tab_html = (
+            '<div data-st-tab="render">'
+            '<div class="card"><div class="card-body" style="font-size:13px;color:var(--text-secondary)">'
+            '每个用途可独立选择渲染模板，选完立即生效（写入实例 config.json 的 <code>UI_CARD_TEMPLATES</code>）。'
+            '下面的图是各模板的 sample_data 示例；标题用「状态 / 列表 / 内容 / 资料 / 排行 / 通知」划分用途。'
+            + (('<br><span style="color:#b45309">' + esc(_uc_error) + '</span>') if _uc_error else '')
+            + '</div></div>' + ''.join(_blocks) + '</div>')
+
     tabs = ('<div class="cf-nav st-tabs" data-st-tabs role="tablist" aria-label="设置分组" style="margin-bottom:12px">'
             '<button type="button" role="tab" class="on" data-st-tab-go="all">全部</button>'
             '<button type="button" role="tab" data-st-tab-go="access">接入</button>'
             '<button type="button" role="tab" data-st-tab-go="perm">权限</button>'
             '<button type="button" role="tab" data-st-tab-go="safe">面板安全</button>'
             '<button type="button" role="tab" data-st-tab-go="debug">调试发送</button>'
+            + render_tab_btn +
             '<button type="button" role="tab" data-st-tab-go="acct">账号</button>'
             '</div>')
     return (tabs
@@ -865,6 +913,7 @@ def _settings(ctx):
             + f'<div data-st-tab="perm">{perm_card}</div>'
             + f'<div data-st-tab="safe">{safety_card}</div>'
             + f'<div data-st-tab="debug">{debug_card}</div>'
+            + render_tab_html
             + f'<div data-st-tab="acct">{account_card}</div>')
 
 

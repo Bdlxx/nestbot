@@ -11,7 +11,7 @@ import hashlib
 import secrets
 import threading
 from functools import wraps
-from flask import Flask, jsonify, request, send_from_directory, session, redirect
+from flask import Flask, Response, jsonify, request, send_from_directory, session, redirect
 
 # ====== 路径 ======
 STATIC_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -2902,6 +2902,38 @@ def _plugin_info_data(pd, pkey, meta):
     return out
 
 
+def _ui_card_page_ctx(b):
+    """设置页「渲染」tab 的数据：每个 purpose 可选模板 + 当前选择（不读文件里的 sample）。"""
+    out = {"purposes": [], "error": ""}
+    try:
+        from utils import ui_card as _uc
+        from utils.ui_card.purposes import PURPOSES as _P
+        cfg = read_json(os.path.join(b.get("dir", ""), "config.json")) or {}
+        mapping = cfg.get("UI_CARD_TEMPLATES")
+        if not isinstance(mapping, dict):
+            mapping = {}
+        for p in _uc.list_purposes():
+            ts = _uc.list_templates(p)
+            if not ts:
+                continue
+            names = [t["name"] for t in ts]
+            sel = mapping.get(p)
+            if sel not in names:
+                sel = next((t["name"] for t in ts if t.get("is_default")), names[0])
+            out["purposes"].append({
+                "purpose": p,
+                "label": (_P.get(p) or {}).get("label") or p,
+                "selected": sel,
+                "templates": [{"name": t["name"], "display_name": t["display_name"],
+                               "description": t.get("description") or "",
+                               "is_default": bool(t.get("is_default"))}
+                              for t in ts],
+            })
+    except Exception as e:
+        out["error"] = f"{type(e).__name__}: {e}"
+    return out
+
+
 def _page_ctx(b, num, page):
     """页面片段需要的上下文；只取该页真正要用的东西（少一次请求就快一点）"""
     pd = _plugins_dir(b)
@@ -2995,6 +3027,7 @@ def _page_ctx(b, num, page):
         ctx['master_qq'] = st['master']
         ctx['admins'] = st['admins']
         ctx['settings_meta'] = st
+        ctx['ui_card_ctx'] = _ui_card_page_ctx(b)
         ctx['debug_groups'], ctx['debug_users'] = _debug_targets(b)
         ctx['portal_accounts'] = _portal_accounts()   # 设置 → 账号：账号管理列表
         ctx['panel_security'] = _panel_security_ctx()  # 面板安全：本地免密/登录日志/访问日志/设备
@@ -3121,6 +3154,61 @@ def ui_page(num, page):
     if page not in _ui.PAGES:
         return jsonify({'ok': False, 'error': f'未知页面: {page}'}), 404
     return jsonify({'ok': True, 'data': _ui.render_page(page, _page_ctx(BOTS[num], num, page))})
+
+
+@app.route('/api/bot/<num>/ui-cards/preview/<purpose>/<name>.png')
+@login_required
+def ui_cards_preview(num, purpose, name):
+    """模板预览（用该模板的 sample_data 渲染）；设置页「渲染」tab 的 <img> 用。"""
+    if num not in BOTS:
+        return ('', 404)
+    try:
+        from utils import ui_card as _uc
+        t = _uc.get_template(purpose, name)
+        if t is None:
+            return ('', 404)
+        png = _uc.render(purpose, t.sample_data, template=name)
+        return Response(png, mimetype='image/png')
+    except Exception as e:
+        return (f"[ui_card] 预览失败: {type(e).__name__}: {e}", 500,
+                {'Content-Type': 'text/plain; charset=utf-8'})
+
+
+@app.route('/api/bot/<num>/ui-cards/template', methods=['POST'])
+@login_required
+def ui_cards_set_template(num):
+    """设置页「渲染」tab：选某个 purpose 的模板 → 写实例 config 的 UI_CARD_TEMPLATES。"""
+    if num not in BOTS:
+        return jsonify({'ok': False, 'error': '无效编号'}), 404
+    data = request.get_json(silent=True) or {}
+    purpose = str(data.get('purpose') or '').strip()
+    name = str(data.get('template') or '').strip()
+    try:
+        from utils import ui_card as _uc
+        if purpose not in _uc.list_purposes():
+            return jsonify({'ok': False, 'error': f'未知 purpose: {purpose}'}), 400
+        if name and _uc.get_template(purpose, name) is None:
+            return jsonify({'ok': False, 'error': f'未知模板: {name}'}), 400
+    except Exception as e:
+        return jsonify({'ok': False, 'error': f'{type(e).__name__}: {e}'}), 500
+    b = BOTS[num]
+    cfg_path = os.path.join(b['dir'], 'config.json')
+    cfg = read_json(cfg_path) or {}
+    if not cfg:
+        return jsonify({'ok': False, 'error': '实例缺少 config.json'}), 400
+    mapping = cfg.get('UI_CARD_TEMPLATES')
+    if not isinstance(mapping, dict):
+        mapping = {}
+    if name:
+        mapping[purpose] = name
+    else:
+        mapping.pop(purpose, None)
+    cfg['UI_CARD_TEMPLATES'] = mapping
+    try:
+        write_json(cfg_path, cfg)
+    except Exception as e:
+        return jsonify({'ok': False, 'error': f'写入失败：{type(e).__name__}: {e}'}), 500
+    return jsonify({'ok': True, 'msg': f'模板已切换：{purpose} → {name or "默认"}'})
 
 
 @app.route('/api/bot/<num>/ui/status')

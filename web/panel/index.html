@@ -490,6 +490,20 @@ PANEL.saveSettings = async function (btn) {
   }
 };
 
+PANEL.saveUiCardTemplate = async function (el) {
+  const purpose = el && el.getAttribute ? el.getAttribute('data-ui-card-purpose') : '';
+  if (!purpose) return;
+  const template = String((el && el.value) || '');
+  try {
+    const d = await post(BASE + '/ui-cards/template', { purpose: purpose, template: template });
+    if (!d || !d.ok) throw new Error((d && d.error) || '保存失败');
+    PANEL.toast(d.msg || '模板已切换', 'success');
+    PANEL.goPage('settings');
+  } catch (e) {
+    PANEL.toast('切换失败：' + ((e && e.message) || e), 'error');
+  }
+};
+
 
 /* ==========================================================================
    ④ 群聊 / 消息库：页面内交互（2026-11-30）

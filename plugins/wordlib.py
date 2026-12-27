@@ -1037,6 +1037,7 @@ def _do_rank(event, data=None):
                 pass
         member_dict = {str(m["user_id"]): m.get("nickname", "") for m in members}
         msg = get_message("rank_title", top=len(sorted_list))
+        entries = []
         for idx, (uid, info) in enumerate(sorted_list, 1):
             custom_nick = user_data.get(uid, {}).get("nickname", "")
             if custom_nick:
@@ -1044,7 +1045,20 @@ def _do_rank(event, data=None):
             else:
                 display_name = member_dict.get(uid, uid)
             msg += get_message("rank_item", idx=idx, name=display_name, uid=uid, total=info['total'])
-        send_message(event, msg.strip())
+            entries.append({"rank": idx, "name": display_name,
+                            "subtitle": f"QQ {uid}", "value": info.get("total", 0),
+                            "unit": "次", "highlight": str(uid) == str(user_id)})
+        try:
+            from utils import ui_card
+            ui_card.send_card(event, "ranking", {
+                "title": "签到排行榜",
+                "subtitle": f"前 {len(entries)} 名",
+                "entries": entries,
+                "footer": f"{get_bot_name()} · 自动生成",
+            }, fallback_text=msg.strip())
+        except Exception as e:
+            print(f"[词库] 排行卡片发送失败，回退文本: {type(e).__name__}: {e}")
+            send_message(event, msg.strip())
         return True
 
 def _do_add(event, data):
