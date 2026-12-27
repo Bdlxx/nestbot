@@ -288,6 +288,18 @@ class SessionTest(_Base):
         self.assertTrue(sent[0].startswith("拒绝"))
         self.assertEqual([], rt.restarts)
 
+    def test_accounts_layout_config_fallback(self):
+        # 2026-12-27：多账号迁移后 registry 的 INST_PROJECT_DIR 还是旧目录（没 config.json），
+        # 实际 config 在 accounts/<qq>/config.json → 不能因此被「读不到 config」拒绝
+        os.remove(os.path.join(self.root, "740979632", "config.json"))
+        d = os.path.join(self.root, "accounts", "740979632")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"BOT_QQ": 740979632, "BOT_NAME": "依星"}, f)
+        rt = self._rt_online()
+        sent = self._run(rt)
+        self.assertTrue(any("已在线，无需扫码登录" in str(m) for m in sent), sent)
+
     def test_account_mismatch_refused(self):
         rt = FakeRT(self.root)
         rt.account = "123"

@@ -152,6 +152,22 @@ def load_registry(root: str = None) -> dict:
     return out
 
 
+def _config_path(t: "Target") -> str:
+    """绑定校验用的 config.json 路径。
+
+    2026-12-24 多账号迁移后实例数据在 <repo>/accounts/<QQ>/config.json；
+    服务器本地 registry 的 INST_PROJECT_DIR 还可能是旧的 <repo>/<QQ>（没有 config.json）。
+    旧路径有 config 就用它（旧单实例布局），否则用 accounts/<QQ> 兜底。
+    """
+    primary = os.path.join(t.project_dir, "config.json")
+    if os.path.isfile(primary):
+        return primary
+    alt = os.path.join(_repo_root(), "accounts", t.qq, "config.json")
+    if os.path.isfile(alt):
+        return alt
+    return primary
+
+
 def _is_official(env: dict) -> bool:
     return ((env.get("INST_MODE") or "").strip() == "official"
             or (env.get("INST_PLATFORM") or "").strip() == "qq_official")
@@ -484,7 +500,7 @@ class LoginSession:
         t = self.t
         # 1) 绑定校验：config.json 的 BOT_QQ 与容器 ACCOUNT 都必须等于 registry 的 QQ
         try:
-            cfg = json.loads(self.rt.read_text(os.path.join(t.project_dir, "config.json")))
+            cfg = json.loads(self.rt.read_text(_config_path(t)))
             cfg_qq = str(cfg.get("BOT_QQ") or "").strip()
         except Exception:
             self._say(f"拒绝：读不到 {t.name} 的 config.json，无法核对绑定 QQ。")
