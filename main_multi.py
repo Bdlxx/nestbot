@@ -19,6 +19,30 @@ import time
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 
+def start_online_watch(manager, stop_event=None):
+    """2026-12-27：掉线监控并进主程序（原 systemd online-watch 服务下线）。
+
+    用 脚本/online_watch.py 的检测/通知逻辑（邮件 + QQ 机器人 + 恢复通知），
+    在 main_multi 进程里起一个守护线程（每 cfg.interval 秒一轮）。"""
+    try:
+        import importlib.util
+        path = os.path.join(ROOT, "脚本", "online_watch.py")
+        spec = importlib.util.spec_from_file_location("nestbot_online_watch", path)
+        ow = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ow)
+        if os.path.abspath(manager.root) != os.path.abspath(ow.BASE_DIR):
+            ow.BASE_DIR = manager.root
+            ow.STATE_FILE = os.path.join(manager.root, "data", "online_watch_state.json")
+            ow.LOG_FILE = os.path.join(manager.root, "data", "online_watch.log")
+        t = threading.Thread(target=ow.run_forever, args=(stop_event,),
+                             daemon=True, name="online-watch")
+        t.start()
+        return t
+    except Exception as e:
+        print(f"[main_multi] 掉线监控启动失败: {type(e).__name__}: {e}")
+        return None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="单进程多账号入口")
     ap.add_argument("--root", default=ROOT)
@@ -69,6 +93,8 @@ def main(argv=None):
     signal.signal(signal.SIGINT, _on_term)
     if hasattr(signal, "SIGUSR1"):
         signal.signal(signal.SIGUSR1, _on_usr1)
+
+    start_online_watch(manager, stop_ev)      # 掉线监控（原 online-watch 服务，已并入）
 
     try:
         while not stop_ev.wait(1):

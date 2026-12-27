@@ -126,6 +126,27 @@ class AccountsLayoutWatchTest(unittest.TestCase):
         self.assertFalse(online)
         self.assertIn("mybot-all", detail)
 
+    def test_run_forever_calls_run_once_and_stops(self):
+        import threading
+        ev = threading.Event()
+        calls = []
+
+        def fake_once(cfg, dry_run=False):
+            calls.append(1)
+            ev.set()
+            return 0
+
+        with mock.patch.object(ow, "load_config", return_value={"interval": 0}), \
+                mock.patch.object(ow, "run_once", side_effect=fake_once):
+            ow.run_forever(stop_event=ev)
+        self.assertEqual(len(calls), 1)
+
+    def test_main_multi_starts_embedded_watch(self):
+        with open(os.path.join(ROOT, "main_multi.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("start_online_watch(manager, stop_ev)", src)
+        self.assertIn("ow.run_forever", src)
+
 
 if __name__ == "__main__":
     unittest.main()

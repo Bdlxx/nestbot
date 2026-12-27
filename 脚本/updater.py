@@ -9,7 +9,7 @@
   3. 调 `脚本/deploy_code.py` 把核心代码按实例类型（官方入口/NapCat 入口）同步到各实例
   4. 把插件仓里**实例已安装**的插件文件同步进 `<实例>/plugins/`：
      wordlib.py 的模板里用「依星」做占位 → 按实例 config.json 的 BOT_NAME 替换
-  5. 重启 mybot-api / online-watch / 各 mybot-bot-<QQ>，打印结果
+  5. 重启 mybot-api + 主程序（多账号 mybot-all / 旧版 online-watch + 各 mybot-bot-<QQ>），打印结果
 
 不进服务器的开发目录：tests/ docs/ dev/（整个跳过，不拷贝）。
 
@@ -251,10 +251,12 @@ def restart_services(root, dry=False):
     if dry or not shutil.which("systemctl"):
         _log("（未重启：dry-run 或无 systemctl）")
         return []
-    units = ["mybot-api", "online-watch"]
+    units = ["mybot-api"]
     if is_multi_accounts(root):
+        # 2026-12-27：掉线监控已并入主程序 main_multi，不再重启独立的 online-watch 服务
         units.append("mybot-all")
     else:
+        units.append("online-watch")
         units += [f"mybot-bot-{os.path.basename(d)}" for d, _ in find_instances(root)]
     ok = []
     for u in units:

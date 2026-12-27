@@ -1012,6 +1012,24 @@ def print_status(cfg):
     return 0
 
 
+def run_forever(stop_event=None):
+    """嵌入主程序（main_multi）用：和 --daemon 一样的循环，每轮重读配置。"""
+    cfg = load_config()
+    interval = cfg["interval"]
+    log(f"掉线监控启动：间隔 {interval}s，主机 {HOSTNAME}")
+    while not (stop_event is not None and stop_event.is_set()):
+        try:
+            cfg = load_config()
+            interval = cfg["interval"]
+            run_once(cfg, dry_run=False)
+        except Exception:
+            log("检测异常:\n" + traceback.format_exc())
+        if stop_event is not None:
+            stop_event.wait(interval)
+        else:
+            time.sleep(interval)
+
+
 def main():
     parser = argparse.ArgumentParser(description="BotNest 框架/NapCat 掉线监控")
     group = parser.add_mutually_exclusive_group()
@@ -1062,16 +1080,8 @@ def main():
     if args.once:
         return run_once(cfg, dry_run=False)
     # 默认 / --daemon：每轮重读配置，改收件人/周期不用重启服务
-    interval = cfg["interval"]
-    log(f"掉线监控启动：间隔 {interval}s，主机 {HOSTNAME}")
-    while True:
-        try:
-            cfg = load_config()
-            interval = cfg["interval"]
-            run_once(cfg, dry_run=False)
-        except Exception:
-            log("检测异常:\n" + traceback.format_exc())
-        time.sleep(interval)
+    run_forever()
+    return 0
 
 
 if __name__ == "__main__":
