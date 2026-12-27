@@ -1306,6 +1306,19 @@ post_setup() {
         # 不再建独立 mybot-api.service（同时存在会抢 8080）。
         if [ -d "$MULTI_ROOT/accounts" ]; then
             ensure_panel_config
+            # 2026-12-27：旧版 install.sh 装的 mybot-all.service 可能没有 --with-api
+            # （只影响没跑过新版 updater 的机器）→ 校验并补 drop-in，否则面板不会起。
+            if ! systemctl cat mybot-all.service 2>/dev/null | grep -q -- '--with-api'; then
+                local pybin; pybin=$(command -v python3)
+                mkdir -p /etc/systemd/system/mybot-all.service.d
+                cat > /etc/systemd/system/mybot-all.service.d/with-api.conf <<EOF
+[Service]
+ExecStart=
+ExecStart=$pybin $MULTI_ROOT/main_multi.py --root $MULTI_ROOT --with-api
+EOF
+                systemctl daemon-reload 2>/dev/null
+                ok "已为 mybot-all 补上 --with-api（drop-in）"
+            fi
             systemctl daemon-reload 2>/dev/null
             systemctl enable mybot-all.service >/dev/null 2>&1
             systemctl restart mybot-all.service 2>/dev/null

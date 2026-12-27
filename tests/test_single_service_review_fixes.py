@@ -207,6 +207,10 @@ class SingleServiceInstallTest(unittest.TestCase):
         self.assertIn("ensure_panel_config\n    cat > \"$unit\"", src)
         self.assertIn("systemctl disable --now mybot-api.service", src)
         self.assertIn('if [ -d "$MULTI_ROOT/accounts" ]', src)
+        # post_setup 多账号分支要校验 mybot-all 是否带 --with-api，没有就补 drop-in
+        self.assertIn("systemctl cat mybot-all.service", src)
+        self.assertIn("with-api.conf", src)
+        self.assertIn("已为 mybot-all 补上 --with-api", src)
 
     def test_set_password_restart_hint(self):
         sp = self._read("脚本", "set_password.sh")
