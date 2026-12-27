@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location(
@@ -66,6 +67,64 @@ class WatchdogTest(unittest.TestCase):
     def test_non_official_instance_not_checked(self):
         inst = {"dir": os.path.join(self.base, "2551736206"), "official": False}
         self.assertEqual(ow.check_official(inst, {"interval": 60}), (None, ""))
+
+
+class AccountsLayoutWatchTest(unittest.TestCase):
+    """2026-12-27：online_watch 要看得见 accounts/<QQ>/ 新多账号布局，否则掉线不通知。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = self.tmp.name
+        self.old_base = ow.BASE_DIR
+        ow.BASE_DIR = self.base
+        self._old_log = ow.log
+        ow.log = lambda *_a, **_k: None
+
+    def tearDown(self):
+        ow.BASE_DIR = self.old_base
+        ow.log = self._old_log
+        self.tmp.cleanup()
+
+    def _mk_account(self, qq, cfg):
+        d = os.path.join(self.base, "accounts", qq)
+        os.makedirs(os.path.join(d, "data"), exist_ok=True)
+        with open(os.path.join(d, "config.json"), "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+
+    def test_discover_accounts_layout(self):
+        self._mk_account("111111", {"BOT_NAME": "新号", "TRANSPORTS": ["napcat"],
+                                    "MASTER_QQ": ["1"], "ACCESS_TOKEN": "tok"})
+        cfg = dict(ow.DEFAULT_CONFIG)
+        found = {x["qq"]: x for x in ow.discover_instances(cfg)}
+        self.assertIn("111111", found)
+        x = found["111111"]
+        self.assertTrue(x.get("multi"))
+        self.assertEqual(x["name"], "新号")
+        self.assertEqual(x["dir"], os.path.join(self.base, "accounts", "111111"))
+        self.assertFalse(x["official"])
+        self.assertEqual(x["token"], "tok")
+        self.assertEqual(x["masters"], ["1"])
+
+    def test_accounts_layout_skips_disabled_and_user_stopped(self):
+        self._mk_account("222222", {"BOT_NAME": "禁用", "DISABLED": True})
+        self._mk_account("333333", {"BOT_NAME": "关闭"})
+        os.makedirs(os.path.join(self.base, "data"), exist_ok=True)
+        with open(os.path.join(self.base, "data", "account_state.json"), "w", encoding="utf-8") as f:
+            json.dump({"stopped": ["333333"]}, f)
+        found = {x["qq"]: x for x in ow.discover_instances(dict(ow.DEFAULT_CONFIG))}
+        self.assertNotIn("222222", found)
+        self.assertNotIn("333333", found)
+
+    def test_framework_multi_checks_mybot_all(self):
+        with mock.patch.object(ow, "_systemd_state", return_value="active") as ms:
+            online, detail = ow.check_framework({"qq": "111111", "multi": True})
+        self.assertTrue(online)
+        self.assertIn("mybot-all", detail)
+        ms.assert_called_once_with("111111", unit="mybot-all.service")
+        with mock.patch.object(ow, "_systemd_state", return_value="failed"):
+            online, detail = ow.check_framework({"qq": "111111", "multi": True})
+        self.assertFalse(online)
+        self.assertIn("mybot-all", detail)
 
 
 if __name__ == "__main__":

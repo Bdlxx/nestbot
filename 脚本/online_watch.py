@@ -265,6 +265,57 @@ def discover_instances(cfg):
             "napcat_http": str(cfg["napcat_http"].get(name) or bot_cfg.get("NAPCAT_HTTP") or ""),
             "token": str(bot_cfg.get("ACCESS_TOKEN") or ""),
         })
+
+    # 2026-12-27：单进程多账号新布局 <BASE_DIR>/accounts/<QQ>/config.json
+    # （2026-12-24 迁移之后旧 <BASE_DIR>/<QQ>/config.json 没了 → 这里一直“没有发现任何实例”，
+    #   所以 12-27 依星 NapCat 掉线也没有任何通知。）
+    acc_root = os.path.join(BASE_DIR, "accounts")
+    try:
+        acc_names = sorted(os.listdir(acc_root))
+    except Exception:
+        acc_names = []
+    seen_qq = {x["qq"] for x in out}
+    try:
+        with open(os.path.join(BASE_DIR, "data", "account_state.json"), encoding="utf-8") as f:
+            stopped_qq = {str(x) for x in (json.load(f) or {}).get("stopped") or []}
+    except Exception:
+        stopped_qq = set()
+    for name in acc_names:
+        if not re.fullmatch(r"\d{5,12}", name) or name in seen_qq:
+            continue
+        if wanted and name not in wanted:
+            continue
+        inst_dir = os.path.join(acc_root, name)
+        conf_path = os.path.join(inst_dir, "config.json")
+        if not os.path.isfile(conf_path):
+            continue
+        bot_cfg = load_json(conf_path) or {}
+        if bot_cfg.get("RETIRED") or bot_cfg.get("DISABLED"):
+            continue
+        if name in stopped_qq:
+            continue        # 用户主动停止（期望 stopped）→ 不监控、不告警
+        platform = str(bot_cfg.get("PLATFORM") or "").strip()
+        transports = bot_cfg.get("TRANSPORTS") or []
+        if isinstance(transports, str):
+            transports = [transports]
+        has_official = (platform == "qq_official") or ("official" in [str(t) for t in transports])
+        disp_name = str(bot_cfg.get("BOT_NAME") or name)
+        if platform == "qq_official" and "官方" not in disp_name:
+            disp_name = f"{disp_name}（官方）"
+        masters = bot_cfg.get("MASTER_QQ") or []
+        if not isinstance(masters, list):
+            masters = [masters]
+        out.append({
+            "qq": name,
+            "name": disp_name,
+            "platform": platform,
+            "official": has_official,
+            "masters": [str(m).strip() for m in masters if str(m).strip()],
+            "dir": inst_dir,
+            "napcat_http": str(cfg["napcat_http"].get(name) or bot_cfg.get("NAPCAT_HTTP") or ""),
+            "token": str(bot_cfg.get("ACCESS_TOKEN") or ""),
+            "multi": True,
+        })
     return out
 
 
@@ -275,9 +326,10 @@ def _parse_quoted(text):
     return m.group(1) if m else ""
 
 
-def _systemd_state(qq):
+def _systemd_state(qq, unit=None):
     """返回 systemd 的 ActiveState，或 None（unit 不存在/无法查询）。"""
-    unit = f"mybot-bot-{qq}.service"
+    if unit is None:
+        unit = f"mybot-bot-{qq}.service"
     try:
         r = subprocess.run(["systemctl", "is-active", unit],
                            capture_output=True, text=True, timeout=5)
@@ -343,6 +395,21 @@ def _cgroup_populated(qq):
 def check_framework(inst):
     """返回 (online: bool|None, detail: str)。None=无法判定（不告警）。"""
     qq = inst["qq"]
+    if inst.get("multi"):
+        # 单进程多账号：所有账号共享 mybot-all.service（旧 mybot-bot-<qq>.service 已停用）
+        state = _systemd_state(qq, unit="mybot-all.service")
+        if state:
+            if state in ("inactive", "failed", "maintenance"):
+                return False, f"mybot-all {state}"
+            return True, f"mybot-all {state}"
+        try:
+            r = subprocess.run(["pgrep", "-f", "main_multi.py"],
+                               capture_output=True, text=True, timeout=5)
+            if r.returncode == 0 and (r.stdout or "").strip():
+                return True, "进程存在（main_multi.py）"
+        except Exception:
+            pass
+        return None, "无法判定（无 mybot-all.service / main_multi 进程）"
     state = _systemd_state(qq)
     if state:
         if state in ("active", "activating", "reloading", "deactivating"):
@@ -729,7 +796,7 @@ def _print_dry_alert(cfg, alert):
 def run_once(cfg, dry_run=False, verbose=True):
     instances = discover_instances(cfg)
     if not instances:
-        log("没有发现任何实例（/root/botnest/<QQ>/config.json）")
+        log("没有发现任何实例（accounts/<QQ>/config.json 或 <QQ>/config.json）")
         return 0
 
     state = load_state()
