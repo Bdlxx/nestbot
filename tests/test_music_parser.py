@@ -701,5 +701,117 @@ class DownloadTest(_Base):
         self.assertEqual(".mp3", mp._audio_ext("http://x/a", ""))
 
 
+class QQMusicLoginTest(unittest.TestCase):
+    """2026-12-27：QQ 音乐扫码登录 + cookie 过期提醒。"""
+
+    def setUp(self):
+        self._orig_cfg = mp._CONFIG
+        mp._CONFIG = mp._deep_merge(copy.deepcopy(mp.DEFAULT_CONFIG), {})
+        self._orig_send = mp.send_message
+        self._orig_get = mp.get_config
+        self._orig_active = dict(mp._QQM_ACTIVE)
+        mp._QQM_ACTIVE["on"] = False
+        self.sent = []
+        mp.send_message = lambda event, message: self.sent.append((event, message))
+
+    def tearDown(self):
+        mp._CONFIG = self._orig_cfg
+        mp.send_message = self._orig_send
+        mp.get_config = self._orig_get
+        mp._QQM_ACTIVE.clear()
+        mp._QQM_ACTIVE.update(self._orig_active)
+
+    def test_hash33(self):
+        self.assertEqual(108966, mp._qqm_hash33("abc"))
+        self.assertEqual(193485963, mp._qqm_hash33("abc", 5381))
+        self.assertEqual(0, mp._qqm_hash33(""))
+
+    def test_parse_ptuicb(self):
+        d = mp._qqm_parse("ptuiCB('66','0','','0','二维码未失效。', '')")
+        self.assertEqual("66", d["code"])
+        self.assertEqual("二维码未失效。", d["msg"])
+        d2 = mp._qqm_parse("ptuiCB('0','0','https://ptlogin2.qq.com/check_sig?uin=123&service=1&ptsigx=abc&s_url=x','0','登录成功！','昵称')")
+        self.assertEqual("0", d2["code"])
+        self.assertIn("uin=123", d2["url"])
+        self.assertEqual("昵称", d2["nick"])
+        self.assertIsNone(mp._qqm_parse("not a ptuiCB response"))
+
+    def test_command_master_private_only(self):
+        calls = []
+
+        class FakeThread:
+            def __init__(self, target=None, **kw):
+                self.target = target
+            def start(self):
+                self.target()
+
+        with mock.patch.object(mp, "_qqm_run", lambda ev: calls.append(ev)), \
+                mock.patch.object(mp.threading, "Thread", FakeThread):
+            ok = mp.registry.dispatch({"message_type": "private", "user_id": "1"},
+                                      "QQ音乐登录", True, master_cmds_only=True)
+            self.assertTrue(ok)
+            self.assertEqual(1, len(calls))
+            self.assertFalse(mp.registry.dispatch({"message_type": "group", "group_id": "1", "user_id": "1"},
+                                                  "QQ音乐登录", True, master_cmds_only=True))
+            self.assertFalse(mp.registry.dispatch({"message_type": "private", "user_id": "2"},
+                                                  "QQ音乐登录", False, master_cmds_only=True))
+        self.assertEqual(1, len(calls), "群聊/非主人不能起 QQ 音乐登录会话")
+
+    def test_notify_expired_throttled(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "alert.json")
+        with mock.patch.object(mp, "_qqm_cookie_alert_path", return_value=path), \
+                mock.patch.object(mp, "get_config",
+                                  side_effect=lambda k, d=None: ["2840771765"] if k == "MASTER_QQ" else d):
+            self.assertTrue(mp._qqm_notify_expired())
+            self.assertFalse(mp._qqm_notify_expired())
+        self.assertEqual(1, len(self.sent))
+        ev, text = self.sent[0]
+        self.assertEqual("private", ev["message_type"])
+        self.assertEqual(2840771765, ev["user_id"])
+        self.assertIn("QQ音乐登录", text)
+
+    def test_check_expired_only_qq_with_cookie(self):
+        with mock.patch.object(mp, "_cookie", return_value="ck"), \
+                mock.patch.object(mp, "_qqm_notify_expired") as m:
+            mp._qqm_check_expired("qq")
+            m.assert_called_once()
+        with mock.patch.object(mp, "_cookie", return_value="ck"), \
+                mock.patch.object(mp, "_qqm_notify_expired") as m2:
+            mp._qqm_check_expired("netease")
+            m2.assert_not_called()
+        with mock.patch.object(mp, "_cookie", return_value=""), \
+                mock.patch.object(mp, "_qqm_notify_expired") as m3:
+            mp._qqm_check_expired("qq")
+            m3.assert_not_called()
+
+    def test_cookie_of_credential(self):
+        c = mp._qqm_cookie_of({"musicid": 2840771765, "musickey": "MKEY"})
+        self.assertEqual("uin=2840771765; qqmusic_uin=2840771765; qm_keyst=MKEY; qqmusic_key=MKEY", c)
+
+    def test_save_cookie_writes_all_accounts(self):
+        import json as _json
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for qq in ("111", "222"):
+            d = os.path.join(tmp.name, "accounts", qq, "data")
+            os.makedirs(d)
+            with open(os.path.join(d, "music_parser_config.json"), "w", encoding="utf-8") as f:
+                _json.dump({"settings": {"cookie_qq": "old", "enabled": True}, "commands": {}}, f)
+        with mock.patch("utils.paths.home_dir", return_value=tmp.name), \
+                mock.patch.object(mp, "CONFIG_FILE", os.path.join(tmp.name, "cur.json")):
+            mp._qqm_save_cookie("uin=1; qqmusic_key=NEW")
+        for qq in ("111", "222"):
+            p = os.path.join(tmp.name, "accounts", qq, "data", "music_parser_config.json")
+            with open(p, encoding="utf-8") as f:
+                d = _json.load(f)
+            self.assertEqual("uin=1; qqmusic_key=NEW", d["settings"]["cookie_qq"])
+            self.assertTrue(d["settings"]["enabled"], "写 cookie 不能丢其它设置")
+        self.assertEqual("uin=1; qqmusic_key=NEW", mp._CONFIG["settings"]["cookie_qq"])
+
+
 if __name__ == "__main__":
     unittest.main()
