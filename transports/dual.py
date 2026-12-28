@@ -58,6 +58,7 @@ class DualHost:
             instance_dir, on_event=self._on_official, store=None,
             load_plugins=False, install_global=False)
         self.official.runtime.store = store
+        self.official.runtime.identity_observer = self._observe_identity
         delivery = get_config("DELIVERY", {}) or {}
         if not isinstance(delivery, dict):
             delivery = {}
@@ -170,6 +171,14 @@ class DualHost:
 
     def _on_official(self, event: dict) -> None:
         self.dispatcher.submit("official", event)
+
+    def _observe_identity(self, event: dict) -> bool:
+        """官方绑定门只放行「身份观察」：只做本地 openid↔QQ 内容配对，不进插件链。"""
+        try:
+            return bool(self.dispatcher.observe_identity("official", event))
+        except Exception as e:
+            self.log(f"[双接入] 本地身份配对失败: {type(e).__name__}: {e}")
+            return False
 
     # ---- 出站 ----
     def _send_napcat(self, event: dict, segs: list, on_ok=None) -> bool:

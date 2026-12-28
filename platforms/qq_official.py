@@ -1589,6 +1589,8 @@ class QQOfficialRuntime:
         self._active_allow = None
         # P2：主程序接管插件链后可设置外部处理器；None = 本 runtime 自己处理（现状）
         self.on_event: Optional[Callable[[dict], None]] = None
+        # P2 双接入：仅做 openid↔QQ 本地内容配对（不进插件链），由 DualHost 装。
+        self.identity_observer: Optional[Callable[[dict], object]] = None
         # P1：本地消息库（None = 不镜像；见 core/store.py）
         self.store = None
         # P2/P3：双接入组装器会把这两个开关关掉（插件链/发送出口都由主程序接管）
@@ -2076,6 +2078,18 @@ class QQOfficialRuntime:
                     text = f"昵称：{nick or '未知'}\nQQ号：{bound}\nID：{uoid}"
                     self._reply_text_recall(event, text, delay=15)
                     return
+                # 双源本地配对：未绑定用户的事件过不了下面的绑定门，以前因此从未
+                # 进过 Dispatcher 的内容配对（日志里「发言人改由本地双源消息配对」
+                # 实际不生效）。在 gate 之前只喂身份观察，不进插件；配对成功就
+                # 重新 _apply_binding 把这条事件换成 QQ 身份，gate 重查后放行原消息。
+                try:
+                    _uoid, _ = self._event_ids(event)
+                    if not (self.bindings.get_user(_uoid) or {}).get("qq"):
+                        _eye = getattr(self, "identity_observer", None)
+                        if _eye is not None and bool(_eye(event)):
+                            self._apply_binding(event)
+                except Exception as e:
+                    _log(f"双源本地配对失败（继续走绑定提醒）: {type(e).__name__}: {e}")
                 if self._binding_gate(event):
                     return
             except Exception as e:

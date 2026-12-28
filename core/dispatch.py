@@ -133,6 +133,32 @@ class Dispatcher:
                 break
         return {"role": role, "cid": cid, "dispatched": True, "handled": handled}
 
+    def observe_identity(self, transport: str, event) -> bool:
+        """只把一条消息送进「本地双源身份配对」索引。
+
+        绑定校验门会在进插件链之前拦下未绑定 openid 的官方消息；这些消息进不了
+        ``submit``，原有的内容配对就永远看不到官方侧。调用方（双接入
+        ``DualHost``）在官方 runtime 的绑定门之前调用本方法：只 canonicalize +
+        本地内容配对，不落库、不计数、不投影给插件，保持未绑定消息的拦截语义。
+        返回 True 表示本次调用完成了一组配对（不代表写绑定一定成功）。
+        """
+        if self.on_identity is None or not isinstance(event, dict):
+            return False
+        try:
+            ce = canonicalize(transport, event, self_ids=self.self_ids)
+        except Exception as e:
+            self.log(f"[分发] 身份配对规范化失败 {transport}: {type(e).__name__}: {e}")
+            return False
+        if ce.get("kind") != "chat" or ce.get("direction") != "in" or not ce.get("uid"):
+            return False
+        before = len(self._ident_seen)
+        try:
+            self._match_identity_local(ce, event, transport, ce.get("sid"))
+        except Exception as e:
+            self.log(f"[分发] 本地身份配对观察失败: {type(e).__name__}: {e}")
+            return False
+        return len(self._ident_seen) > before
+
     # ---- 主源判定（灰度策略）----
     def _match_identity_local(self, ce: dict, event: dict, transport: str,
                               sid: Optional[str]) -> None:
