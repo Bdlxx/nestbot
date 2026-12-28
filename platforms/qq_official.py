@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import base64
+import contextvars
 import itertools
 import hashlib
 from io import BytesIO
@@ -2127,13 +2128,24 @@ class QQOfficialRuntime:
                 mid = (data or {}).get("message_id") or (data or {}).get("data", {}).get("message_id")
                 if not mid:
                     return
-                timer = threading.Timer(max(1, int(delay)),
-                                        lambda: QQOfficialRuntime._safe_recall(mid))
-                timer.daemon = True
-                timer.start()
+                QQOfficialRuntime._schedule_recall(delay, mid)
             except Exception as e:
                 _log(f"提醒自动撤回安排失败: {e}")
         return _on_ok
+
+    @staticmethod
+    def _schedule_recall(delay: int, mid) -> None:
+        """延迟撤回；定时线程必须带创建时的账号上下文。
+
+        ``threading.Timer`` 覆写了 ``run``，不会走 ``install_thread_context`` 对
+        ``Thread.run`` 的包装；裸 Timer 线程会掉到 __default__ 的 api state，
+        找不到 sent_routes → 日志只看到「WebSocket 未连接，无法撤回」。
+        """
+        ctx = contextvars.copy_context()
+        timer = threading.Timer(max(1, int(delay)),
+                                lambda: ctx.run(QQOfficialRuntime._safe_recall, mid))
+        timer.daemon = True
+        timer.start()
 
     def _reply_text_recall(self, event: dict, text: str, delay: int = 15) -> None:
         """发一条文本，并在 delay 秒后自动撤回（拿不到 message_id 就不撤回）。"""
@@ -2438,9 +2450,7 @@ class QQOfficialRuntime:
                     if not mid:
                         return
                     self._bind_remind_mid[key] = (str(mid), time.time() + 60)
-                    timer = threading.Timer(60, lambda: self._safe_recall(mid))
-                    timer.daemon = True
-                    timer.start()
+                    self._schedule_recall(60, mid)
                 except Exception as e:
                     _log(f"绑定提醒撤回安排失败: {e}")
 

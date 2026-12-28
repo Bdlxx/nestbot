@@ -4,10 +4,13 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 
 import utils.log as _ulog
+from utils.account import Account, current_account_optional, use_account
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -130,6 +133,26 @@ class VerifiedRebindTest(unittest.TestCase):
         self.assertTrue(self.r.bind_identity("UOPEN", "2840771765"))
         self.assertEqual((self.r.bindings.get_user("UOPEN") or {}).get("qq"), "2840771765")
         self.assertIsNone(self.r.bindings.get_user("OLDOPENID"))
+
+
+class RecallTimerContextTest(unittest.TestCase):
+    """Timer 线程必须继承账号上下文，否则 sent_routes 找不到 → 撤回失败。"""
+
+    def test_recall_timer_runs_in_account_context(self):
+        acct = Account("740979632", tempfile.mkdtemp(prefix="recall-ctx-"))
+        got = []
+        ev = threading.Event()
+
+        def fake_safe_recall(mid):
+            got.append((str(mid), current_account_optional()))
+            ev.set()
+
+        with mock.patch.object(QQOfficialRuntime, "_safe_recall", fake_safe_recall):
+            with use_account(acct):
+                QQOfficialRuntime._recall_on_ok(0)({"message_id": "M1"})
+            self.assertTrue(ev.wait(2.5), "延迟撤回根本没跑")
+        self.assertEqual(got[0][0], "M1")
+        self.assertIs(got[0][1], acct)
 
 
 if __name__ == "__main__":
