@@ -37,6 +37,8 @@ class BindingStore:
         self._lock = threading.RLock()
         self.users: dict[str, dict] = {}
         self.groups: dict[str, dict] = {}
+        # 主动 /解绑QQ 的 openid：自动绑定必须先停用它，直到 /绑定QQ 手动重绑。
+        self.auto_bind_off: dict[str, int] = {}
         self._last_member_save = 0.0
         self.load()
 
@@ -58,10 +60,14 @@ class BindingStore:
                 v["members"] = {str(mk): dict(mv) for mk, mv in (v.get("members") or {}).items()
                                 if isinstance(mv, dict)}
                 self.groups[str(k)] = v
+            raw_off = data.get("auto_bind_off") or {}
+            self.auto_bind_off = ({str(k): int(v) for k, v in raw_off.items()}
+                                  if isinstance(raw_off, dict) else {})
 
     def save(self) -> None:
         with self._lock:
-            data = {"version": 1, "users": self.users, "groups": self.groups}
+            data = {"version": 1, "users": self.users, "groups": self.groups,
+                    "auto_bind_off": self.auto_bind_off}
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -112,9 +118,21 @@ class BindingStore:
         with self._lock:
             if str(openid) in self.users:
                 self.users.pop(str(openid), None)
+                # 主动解绑也要停掉自动绑回，否则下一条消息就会被双源配对/真@再次绑上。
+                self.auto_bind_off[str(openid)] = int(time.time())
                 self.save()
                 return True
         return False
+
+    def auto_bind_disabled(self, openid: str) -> bool:
+        """是否被 /解绑QQ 主动停用了自动绑定（直到手动 /绑定QQ）。"""
+        with self._lock:
+            return str(openid) in self.auto_bind_off
+
+    def clear_auto_bind_off(self, openid: str) -> None:
+        with self._lock:
+            if self.auto_bind_off.pop(str(openid), None) is not None:
+                self.save()
 
     # ---------------- 群 ----------------
     def get_group(self, group_openid: str) -> Optional[dict]:

@@ -441,6 +441,18 @@ class BindingStoreTest(unittest.TestCase):
         self.assertIsNone(self.store.get_user("OLDOPENID"))
         self.assertEqual(self.store.get_user("NEWOPENID")["nickname"], "新openid")
 
+    def test_unbind_disables_auto_bind_until_manual_rebind(self):
+        from platforms.bindings import BindingStore
+        self.store.bind_user("OPENID1", "123456789")
+        self.assertTrue(self.store.unbind_user("OPENID1"))
+        self.assertTrue(self.store.auto_bind_disabled("OPENID1"))
+        again = BindingStore(self.store.path)             # 停用状态要持久化
+        self.assertTrue(again.auto_bind_disabled("OPENID1"))
+        ok, _ = again.bind_user("OPENID1", "123456789")   # 手动 /绑定QQ 仍可重绑
+        self.assertTrue(ok)
+        again.clear_auto_bind_off("OPENID1")
+        self.assertFalse(again.auto_bind_disabled("OPENID1"))
+
     def test_group_bind_and_conflict(self):
         ok, _ = self.store.bind_group("GOPENID", "987654321", "测试群")
         self.assertTrue(ok)

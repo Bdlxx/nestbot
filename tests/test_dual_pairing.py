@@ -103,6 +103,23 @@ class OfficialGatePairingTest(unittest.TestCase):
         self.assertEqual(self.got[0]["_qq_official"]["user_openid"], "UOPEN")
         self.assertEqual(len(self.handled), 1)            # 官方放行后按 dedupe_key 合回同一条
 
+    def test_after_unbind_auto_pairing_stays_off(self):
+        self.r.bindings.bind_user("UOPEN", "2840771765")
+        self.assertTrue(self.r.bindings.unbind_user("UOPEN"))   # /解绑QQ
+        self.d.submit("napcat", _event("同一句话", uid=2840771765))
+        payload = {"id": "MID2", "content": "同一句话", "timestamp": NOW,
+                   "group_openid": "GOPEN",
+                   "author": {"member_openid": "UOPEN", "username": "小明",
+                              "member_nickname": "小明"}}
+        with mock.patch.object(self.r, "_reply_binding") as rb:
+            self.r._dispatch("GROUP_AT_MESSAGE_CREATE", payload, "PID2")
+        self.assertEqual(self.seen, [], "解绑后不应该再做自动配对")
+        self.assertIsNone(self.r.bindings.get_user("UOPEN"))
+        self.assertEqual(self.got, [])
+        self.assertTrue(rb.called)
+        self.assertFalse(rb.call_args.kwargs.get("need_user"))
+        self.assertIn("自动绑定已暂停", rb.call_args.args[1])
+
 
 class VerifiedRebindTest(unittest.TestCase):
     """QQ 官方换了同一个 QQ 的 openid 时，验证过的自动绑定应接管旧记录。"""

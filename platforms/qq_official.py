@@ -2085,7 +2085,8 @@ class QQOfficialRuntime:
                 # 重新 _apply_binding 把这条事件换成 QQ 身份，gate 重查后放行原消息。
                 try:
                     _uoid, _ = self._event_ids(event)
-                    if not (self.bindings.get_user(_uoid) or {}).get("qq"):
+                    if (not (self.bindings.get_user(_uoid) or {}).get("qq")
+                            and not self.bindings.auto_bind_disabled(_uoid)):
                         _eye = getattr(self, "identity_observer", None)
                         if _eye is not None and bool(_eye(event)):
                             self._apply_binding(event)
@@ -2291,6 +2292,7 @@ class QQOfficialRuntime:
         if not ok:
             self._reply_text(event, f"绑定失败：{msg}")
             return True
+        self.bindings.clear_auto_bind_off(uoid)
         try:
             self._migrate_user_data(uoid, qq)
         except Exception:
@@ -2357,6 +2359,7 @@ class QQOfficialRuntime:
                 nickname=str((event.get("sender") or {}).get("card") or
                              (event.get("sender") or {}).get("nickname") or ""))
             if ok:
+                self.bindings.clear_auto_bind_off(uoid)
                 self._migrate_user_data(uoid, m.group(1))
                 self._grant_privileged_qq(uoid, m.group(1))
                 self._reply_text(event, f"✅ {msg}。之后会按这个 QQ 号识别你，可以正常使用了。")
@@ -2381,7 +2384,8 @@ class QQOfficialRuntime:
 
         if re.match(r"^解绑\s*qq\s*号?$", text, re.I):
             if self.bindings.unbind_user(uoid):
-                self._reply_text(event, "✅ 已解绑你的 QQ 号。要重新使用请发送「/绑定QQ <你的QQ号>」。")
+                self._reply_text(event, "✅ 已解绑你的 QQ 号，同时暂停自动绑定。"
+                                         "要重新使用请发送「/绑定QQ <你的QQ号>」。")
             else:
                 self._reply_text(event, "你还没有绑定 QQ 号。")
             return True
@@ -2486,12 +2490,17 @@ class QQOfficialRuntime:
                     need_group = True
         if not (self.bindings.get_user(uoid) or {}).get("qq"):
             # 群已绑定 + 同机有机器人 → 用"他刚说的这句"在 QQ 群里认出发言人
-            if (mt == "group" and goid
+            auto_off = self.bindings.auto_bind_disabled(uoid)
+            if (not auto_off and mt == "group" and goid
                     and (self.bindings.get_group(goid) or {}).get("group_id")
                     and self._identify_user_async(event, goid, uoid)):
                 suppressed = True
-            issues.append("⚠️ 你还没有绑定 QQ 号。请发送「/绑定QQ <你的QQ号>」。")
-            need_user = True
+            if auto_off:
+                issues.append("⚠️ 你已解绑 QQ 号，自动绑定已暂停。"
+                              "请发送「/绑定QQ <你的QQ号>」重新绑定。")
+            else:
+                issues.append("⚠️ 你还没有绑定 QQ 号。请发送「/绑定QQ <你的QQ号>」。")
+            need_user = not auto_off
         if not issues:
             return False
         key = (goid or "", uoid)
@@ -2699,6 +2708,9 @@ class QQOfficialRuntime:
         qq = str(qq or "").strip()
         if not openid or not qq:
             return False
+        if self.bindings.auto_bind_disabled(openid):
+            _log(f"[自动绑定] {openid} 已主动解绑，跳过双源配对")
+            return False
         try:
             cur = self.bindings.get_user(openid)
         except Exception:
@@ -2751,6 +2763,9 @@ class QQOfficialRuntime:
             gid = str((self.bindings.get_group(goid) or {}).get("group_id") or "")
             if not gid or gid != str(event.get("group_id") or ""):
                 return
+            if self.bindings.auto_bind_disabled(uoid):
+                self._bind_codes.pop(hit, None)
+                return
             ats = [str((s.get("data") or {}).get("qq") or "")
                    for s in segs
                    if isinstance(s, dict) and s.get("type") == "at"]
@@ -2783,7 +2798,8 @@ class QQOfficialRuntime:
         识别成功不往群里公布别人的 QQ 号，只写绑定表 + 日志；失败留给下次提醒。
         """
         binder = self._autobind
-        if not binder or not bool(self._cfg.get("QQ_AUTOBIND_USER", True)):
+        if (not binder or not bool(self._cfg.get("QQ_AUTOBIND_USER", True))
+                or self.bindings.auto_bind_disabled(user_openid)):
             return False
         text = str(event.get("raw_message") or "").strip()
         if len(text) < max(2, int(binder.min_len)):
@@ -2814,6 +2830,8 @@ class QQOfficialRuntime:
                 _log(f"[自动绑定] 发言人 {user_openid} 未识别：{res.get('reason')}")
                 return
             qq = str(res.get("qq") or "")
+            if self.bindings.auto_bind_disabled(user_openid):
+                return
             try:
                 ok, msg = self.bindings.bind_user(user_openid, qq, nickname=name,
                                                    replace=True)  # 官方内容+昵称匹配证明身份
