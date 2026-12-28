@@ -43,5 +43,22 @@ class StatusCommandTest(unittest.TestCase):
         self.assertFalse(gs.try_handle(_ev([{"type": "text", "data": {"text": "你好"}}])))
 
 
+class ToggleHintTest(unittest.TestCase):
+    def test_default_hint(self):
+        self.assertEqual(gs._toggle_hint({}, "词库"), "开启/关闭词库")
+        self.assertEqual(gs._toggle_hint({}, "伪人模式", "mode_on", "mode_off"),
+                         "开启/关闭伪人模式")
+
+    def test_custom_commands(self):
+        self.assertEqual(gs._toggle_hint({"enable": "开词库", "disable": "关词库"}, "词库"),
+                         "开词库 / 关词库")
+        self.assertEqual(gs._toggle_hint({"enable": "开启签到", "disable": "关闭签到"}, "词库"),
+                         "开启/关闭签到")
+
+    def test_empty_or_non_string_commands_are_ignored(self):
+        self.assertEqual(gs._toggle_hint({"enable": "", "disable": "关闭词库"}, "词库"), "")
+        self.assertEqual(gs._toggle_hint({"enable": 1, "disable": "关闭词库"}, "词库"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

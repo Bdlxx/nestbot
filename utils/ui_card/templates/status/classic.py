@@ -1,245 +1,168 @@
-# -*- coding: utf-8 -*-
-"""status 的 classic 模板：沿用旧 utils.status_card 的白卡版式。
-
-- 只有 rows：复刻旧 ``render_status``（群插件开关行 + 药丸开关）。
-- 只有 sections：复刻旧 ``render_instance_status``（在线状态块 + 三通道胶囊）。
-- 两者都有：旧的两种卡本来不会混在一张里；这里用同套颜色做一个简化的
-  自动高度混合版（先 rows 再 sections），保证字段都能看到、不越界。
-"""
+"""经典状态卡：开关、实例和混合视图共用页眉、告警与高度预算。"""
 from utils.ui_card.canvas import Canvas
 from utils.ui_card.registry import TemplateSpec
 
-W, H = 750, 1000
-PAD = 44
-M = 40
-STATE_TXT = {"on": "在线", "off": "离线", "unknown": "未知"}
+
+def _state(value):
+    if value == "on":
+        return "在线", "#11734e", "#e3f7ed"
+    if value == "off":
+        return "离线", "#b22e40", "#ffebee"
+    return "未知", "#59697e", "#eff2f6"
 
 
-def _switch(c, right, cy, on, color):
-    x1 = right - 76
-    y1 = cy - 20
-    c.rounded_rect(x1, y1, 76, 40, radius=20, fill=color if on else "#d3dbe6")
-    kr = 16
-    kx = (right - kr - 8) if on else (x1 + kr + 8)
-    c.rounded_rect(kx - kr, cy - kr, 32, 32, radius=kr, fill="#ffffff")
+def _header(c, data, rows, sections):
+    title = data["title"]
+    if not c.image(data.get("avatar"), 44, 40, 84, 84, radius=22):
+        c.rounded_rect(44, 40, 84, 84, radius=22, fill="#eaf2ff")
+        c.text(86, 82, (title.strip() or "群")[0], anchor="mm", size=36, bold=True, color="#3167bb")
+    sub = data.get("subtitle")
+    c.text(152, 62 if sub else 82, title, anchor="lm", size=32, bold=True, max_width=396)
+    if sub:
+        c.text(152, 106, sub, anchor="lm", size=17, color="#607086", max_width=554)
+    if rows:
+        count = sum(row["on"] for row in rows)
+        summary = f"已开启 {count}/{len(rows)}"
+    else:
+        count = sum(s.get("overall") == "on" for s in sections)
+        summary = f"在线 {count}/{len(sections)}"
+    c.text(706, 62 if sub else 82, summary, anchor="rm", size=18, bold=True,
+           color="#52657e", max_width=142)
+    c.line(44, 156, 706, 156, color="#dfe5ed", width=2)
+    c.rect(44, 155, 56, 4, fill="#3167bb")
 
 
-def _header(c, title, subtitle, avatar, *, av_size=96, av_y=PAD + 6):
-    av_x = PAD
-    if not c.image(avatar, av_x, av_y, av_size, av_size, radius=26):
-        c.rounded_rect(av_x, av_y, av_size, av_size, radius=26, fill="#eef2f9")
-        c.text(av_x + av_size / 2, av_y + av_size / 2, (title or "群")[:1],
-               anchor="mm", size=40, bold=True, color="#9fb0c4")
-    tx = av_x + av_size + 22
-    c.text(tx, av_y + 18, title or "", size=32, bold=True, color="#1b2432",
-           max_width=W - PAD - tx)
-    c.text(tx, av_y + 66, subtitle or "", size=17, color="#5d6b7c",
-           max_width=W - PAD - tx)
-    ly = av_y + av_size + 22
-    c.line(PAD, ly, W - PAD, ly, color="#eef1f6", width=2)
-    return av_y + av_size + 44
+def _row(c, mid, row):
+    child = row.get("indent")
+    mode = row.get("kind") == "mode"
+    on = row["on"]
+    x = 80 if child else 44
+    if child:
+        c.line(54, mid - 10, 54, mid, color="#b8c5d6", width=2)
+        c.line(54, mid, 66, mid, color="#b8c5d6", width=2)
+    label = row.get("label")
+    right = 616
+    if label:
+        width = min(220, c.measure_text(label, size=17)[0] + 24)
+        c.rounded_rect(right - width, mid - 16, width, 32, radius=9,
+                       fill="#f3ecff" if mode else "#eff2f6")
+        c.text(right - width / 2, mid, label, anchor="mm", size=17, max_width=width - 20,
+               color="#6841bc" if mode else "#59697e")
+        right -= width + 20
+    command = row.get("command")
+    available = right - x
+    reserve = min(available // 2, c.measure_text(f"({command})", size=17)[0] + 18) if command else 0
+    width, _ = c.text(x, mid, row["name"], size=20 if child else 23, anchor="lm",
+                      max_width=available - reserve, color="#586a80" if child or not on else "#1b293d")
+    if command:
+        c.text(x + width + 16, mid, f"({command})", size=17, anchor="lm",
+               color="#8290a3", max_width=available - width - 16)
+    active = "#7951ce" if mode else "#159764"
+    c.rounded_rect(640, mid - 18, 66, 36, radius=18, fill=active if on else "#bec9d6")
+    c.rounded_rect(674 if on else 644, mid - 14, 28, 28, radius=14, fill="#ffffff")
 
 
-def _draw_rows(data, H=H):
-    c = Canvas(width=W, height=H)
-    c.rounded_rect(0, 0, W - 1, H - 1, radius=28, fill="#ffffff",
-                   outline="#e6ebf3", outline_width=2)
-    top = _header(c, data.get("title"), data.get("subtitle"), data.get("avatar"))
-    bottom = H - 92
-    rows = list(data.get("rows") or [])
-    # 旧版把行等分；行太多时字号会叠。至少留 44px 一行，多余的截断并给汇总。
-    fit = max(1, int((bottom - top) // 44))
-    hidden = 0
-    if len(rows) > fit:
-        hidden = len(rows) - (fit - 1) if fit > 1 else len(rows)
-        rows = rows[: fit - 1] if fit > 1 else []
-
-    slots = len(rows) + (1 if hidden else 0)
-    row_h = (bottom - top) / max(1, slots)
-    for i, row in enumerate(rows):
-        cy = top + row_h * i + row_h / 2
-        name = str(row.get("name") or "")
-        on = bool(row.get("on"))
-        kind = row.get("kind") or ("on" if on else "off")
-        indent = bool(row.get("indent"))
-        label = str(row.get("label") or "")
-        x = PAD + (34 if indent else 0)
-        name_size = 19 if indent else 22
-        label_w = 0
-        if label:
-            label_w = c.measure_text(label, size=15)[0] + 14
-            c.text(W - M - PAD - 92 - label_w + 14, cy, label, anchor="lm",
-                   size=15, color="#8b5cf6" if kind == "mode" else "#8b97a6",
-                   max_width=label_w)
-        avail = W - M - PAD - 92 - (label_w + 8 if label else 0) - x
-        c.text(x, cy, name, anchor="lm", size=name_size,
-               color="#5b6b7e" if indent else "#243244",
-               max_width=max(30, avail))
-        color = "#8b5cf6" if kind == "mode" else "#22c55e"
-        _switch(c, W - PAD, cy, on, color)
-        if i < slots - 1:
-            c.line(PAD, cy + row_h / 2, W - PAD, cy + row_h / 2,
-                   color="#f4f6fa", width=1)
-    if hidden:
-        cy = top + row_h * (len(rows) + 0.5)
-        c.text(W / 2, cy, f"… 还有 {hidden} 项未显示", anchor="mm", size=17,
-               color="#94a3b8")
-    c.text(W / 2, H - 46, data.get("footer") or "", anchor="mm", size=15,
-           color="#8b97a6", max_width=W - 2 * PAD)
-    return c
+def _section_layout(sec, expanded):
+    chips = sec.get("chips", [])
+    cols = 1 if expanded else min(3, max(1, len(chips)))
+    step = 100 if expanded else 56
+    # Keep a bounded section even when a producer supplies hundreds of channels.
+    shown = min(len(chips), 6 if expanded else 12)
+    head = (140 if expanded else 104) if sec.get("sub") else (112 if expanded else 80)
+    height = head + step * ((shown + cols - 1) // cols)
+    if shown < len(chips):
+        height += 40
+    if sec.get("note"):
+        height += 40
+    return height + 16, head, cols, step, shown
 
 
-def _draw_sections(data, H=H):
-    c = Canvas(width=W, height=H)
-    c.rounded_rect(0, 0, W - 1, H - 1, radius=28, fill="#ffffff",
-                   outline="#e6ebf3", outline_width=2)
-    title = data.get("title") or "实例在线状态"
-    av_size, av_x, av_y = 78, PAD, PAD + 4
-    if not c.image(data.get("avatar"), av_x, av_y, av_size, av_size, radius=22):
-        c.rounded_rect(av_x, av_y, av_size, av_size, radius=22, fill="#eef2f9")
-        c.text(av_x + av_size / 2, av_y + av_size / 2, title[:1], anchor="mm",
-               size=36, bold=True, color="#9fb0c4")
-    tx = av_x + av_size + 20
-    c.text(tx, av_y + 4, title, size=30, bold=True, color="#1b2432",
-           max_width=W - PAD - tx)
-    c.text(tx, av_y + 46, data.get("subtitle") or "", size=16,
-           color="#5d6b7c", max_width=W - PAD - tx)
-    top = av_y + av_size + 20
-    c.line(PAD, top, W - PAD, top, color="#eef1f6", width=2)
-
-    footer_y = H - 46
-    warn = data.get("warn") or ""
-    bottom = footer_y - (44 if warn else 18)
-    sections = list(data.get("sections") or [])
-    # 旧版 bh 最少 150；太多块会画出底边。这里截断 + 汇总。
-    max_blocks = max(1, int((bottom - top - 4) // 150))
-    hidden = 0
-    if len(sections) > max_blocks:
-        hidden = len(sections) - (max_blocks - 1) if max_blocks > 1 else len(sections)
-        sections = sections[: max_blocks - 1] if max_blocks > 1 else []
-    slots = len(sections) + (1 if hidden else 0)
-    bh = max(150.0, (bottom - top - 4) / max(1, slots))
-    for i, b in enumerate(sections):
-        y = top + 4 + i * bh + min(50.0, max(0.0, (bh - 150.0) / 2.0))
-        c.text(PAD + 2, y + 6, b.get("name") or "", size=26, bold=True,
-               color="#1b2432", max_width=W - 2 * PAD - 180)
-        c.text(PAD + 2, y + 42, b.get("sub") or "", size=15, color="#8b97a6",
-               max_width=W - 2 * PAD - 180)
-        oc = {"on": "#22c55e", "off": "#ef4444", "unknown": "#94a3b8"}.get(
-            b.get("overall"), "#94a3b8")
-        lbl = b.get("state_label") or ""
-        wl = (c.measure_text(lbl, size=15)[0] + 28) if lbl else 0
-        if wl:
-            c.rounded_rect(W - PAD - wl, y + 10, wl, 30, radius=15, fill=oc)
-            c.text(W - PAD - wl / 2, y + 25, lbl, anchor="mm", size=15,
-                   color="#ffffff", max_width=wl - 8)
-        chips = b.get("chips") or []
-        gap = 10
-        cw = (W - 2 * PAD - gap * (max(1, len(chips)) - 1)) / max(1, len(chips))
-        for j, ch in enumerate(chips):
-            cx = PAD + j * (cw + gap)
-            cy = y + 78
-            st = ch.get("state")
-            bg, fg = {"on": ("#e9f8f0", "#15803d"),
-                      "off": ("#fdecec", "#b91c1c")}.get(
-                st, ("#f2f4f8", "#64748b"))
-            c.rounded_rect(cx, cy, cw, 40, radius=12, fill=bg)
-            txt = f"{ch.get('label')} {STATE_TXT.get(st, '未知')}"
-            c.text(cx + cw / 2, cy + 20, txt, anchor="mm", size=18, color=fg,
-                   max_width=cw - 8)
-        note = b.get("note") or ""
-        if note:
-            c.text(PAD + 2, y + 124, note, size=15, color="#b45309",
-                   max_width=W - 2 * PAD)
-        if i < slots - 1:
-            ly = top + 4 + (i + 1) * bh - 4
-            c.line(PAD, ly, W - PAD, ly, color="#f1f4f9", width=1)
-    if hidden:
-        c.text(W / 2, bottom - 20, f"… 还有 {hidden} 个实例未显示", anchor="mm",
-               size=17, color="#94a3b8")
-    if warn:
-        c.text(W / 2, footer_y - 28, warn, anchor="mm", size=15,
-               color="#b45309", max_width=W - 2 * PAD)
-    c.text(W / 2, footer_y, data.get("footer") or "", anchor="mm", size=15,
-           color="#8b97a6", max_width=W - 2 * PAD)
-    return c
-
-
-def _draw_mixed(data):
-    """旧的两种卡不会同屏；这里给一个自动高度的简版，保证两边的信息都可见。"""
-    rows = list(data.get("rows") or [])
-    sections = list(data.get("sections") or [])
-    row_h, sec_h = 62, 140
-    h = max(1000, 190 + row_h * len(rows) + 24 + sec_h * len(sections) + 96)
-    c = Canvas(width=W, height=h)
-    c.rounded_rect(0, 0, W - 1, h - 1, radius=28, fill="#ffffff",
-                   outline="#e6ebf3", outline_width=2)
-    top = _header(c, data.get("title"), data.get("subtitle"), data.get("avatar"))
-    y = top
-    for i, row in enumerate(rows):
-        cy = y + row_h / 2
-        name = str(row.get("name") or "")
-        on = bool(row.get("on"))
-        kind = row.get("kind") or ("on" if on else "off")
-        label = str(row.get("label") or "")
-        if label:
-            lw = c.measure_text(label, size=15)[0] + 14
-            c.text(W - M - PAD - 92 - lw + 14, cy, label, anchor="lm", size=15,
-                   color="#8b5cf6" if kind == "mode" else "#8b97a6",
-                   max_width=lw)
-        c.text(PAD + (34 if row.get("indent") else 0), cy, name, anchor="lm",
-               size=19 if row.get("indent") else 22,
-               color="#5b6b7e" if row.get("indent") else "#243244",
-               max_width=W - 2 * PAD - 240)
-        _switch(c, W - PAD, cy, on, "#8b5cf6" if kind == "mode" else "#22c55e")
-        c.line(PAD, y + row_h, W - PAD, y + row_h, color="#f4f6fa", width=1)
-        y += row_h
-    y += 24
-    for sec in sections:
-        c.text(PAD + 2, y + 6, sec.get("name") or "", size=24, bold=True,
-               color="#1b2432", max_width=W - 2 * PAD - 180)
-        c.text(PAD + 2, y + 40, sec.get("sub") or "", size=15,
-               color="#8b97a6", max_width=W - 2 * PAD - 180)
-        oc = {"on": "#22c55e", "off": "#ef4444", "unknown": "#94a3b8"}.get(
-            sec.get("overall"), "#94a3b8")
-        lbl = sec.get("state_label") or ""
-        wl = (c.measure_text(lbl, size=15)[0] + 28) if lbl else 0
-        if wl:
-            c.rounded_rect(W - PAD - wl, y + 8, wl, 30, radius=15, fill=oc)
-            c.text(W - PAD - wl / 2, y + 23, lbl, anchor="mm", size=15,
-                   color="#ffffff", max_width=wl - 8)
-        chips = sec.get("chips") or []
-        if chips:
-            gap = 8
-            cw = (W - 2 * PAD - gap * (len(chips) - 1)) / len(chips)
-            for j, ch in enumerate(chips):
-                st = ch.get("state")
-                bg, fg = {"on": ("#e9f8f0", "#15803d"),
-                          "off": ("#fdecec", "#b91c1c")}.get(
-                    st, ("#f2f4f8", "#64748b"))
-                cx = PAD + j * (cw + gap)
-                c.rounded_rect(cx, y + 68, cw, 34, radius=10, fill=bg)
-                c.text(cx + cw / 2, y + 85,
-                       f"{ch.get('label')} {STATE_TXT.get(st, '未知')}",
-                       anchor="mm", size=16, color=fg, max_width=cw - 8)
-        if sec.get("note"):
-            c.text(PAD + 2, y + 110, sec.get("note"), size=14,
-                   color="#b45309", max_width=W - 2 * PAD)
-        y += sec_h
-    c.line(44, h - 72, W - 44, h - 72, color="#eef1f6", width=2)
-    c.text(W / 2, h - 42, data.get("footer") or "", anchor="mm", size=15,
-           color="#8b97a6", max_width=W - 2 * PAD)
-    return c
+def _section(c, y, sec, layout):
+    _, head, cols, step, shown = layout
+    expanded = step == 100
+    mid = y + (56 if expanded else 40)
+    state, fg, bg = _state(sec.get("overall"))
+    label = sec.get("state_label") or state
+    width = min(224, c.measure_text(label, size=17, bold=True)[0] + 32)
+    c.rounded_rect(706 - width, mid - 18, width, 36, radius=18, fill=bg)
+    c.text(706 - width / 2, mid, label, anchor="mm", size=17, bold=True,
+           max_width=width - 28, color=fg)
+    c.text(44, mid, sec["name"], size=28 if expanded else 25, bold=True,
+           anchor="lm", max_width=642 - width)
+    if sec.get("sub"):
+        c.text(44, mid + 36, sec["sub"], anchor="lm", size=17, color="#607086", max_width=662)
+    y += head
+    chips = sec.get("chips", [])
+    w = (662 - 12 * (cols - 1)) // cols
+    for i, chip in enumerate(chips[:shown]):
+        x = 44 + i % cols * (w + 12)
+        cy = y + i // cols * step + step // 2
+        state, fg, bg = _state(chip.get("state"))
+        if expanded:
+            c.line(44, cy - step // 2, 706, cy - step // 2)
+            c.text(44, cy, chip["label"], size=22, anchor="lm", max_width=510)
+            c.rounded_rect(622, cy - 19, 84, 38, radius=10, fill=bg)
+            c.text(664, cy, state, size=18, anchor="mm", color=fg, bold=True)
+        else:
+            c.rounded_rect(x, cy - 22, w, 44, radius=10, fill=bg)
+            c.text(x + 14, cy, chip["label"], size=17, anchor="lm", max_width=w - 84, color=fg)
+            c.text(x + w - 14, cy, state, size=17, anchor="rm", color=fg, bold=True)
+    y += step * ((shown + cols - 1) // cols)
+    if shown < len(chips):
+        c.text(44, y + 20, f"还有 {len(chips) - shown} 个通道未显示", anchor="lm", size=16, color="#607086")
+        y += 40
+    if sec.get("note"):
+        c.text(44, y + 20, sec["note"], anchor="lm", size=17, color="#99540b", max_width=662)
 
 
 def draw(data: dict) -> Canvas:
-    rows = data.get("rows") or []
-    sections = data.get("sections") or []
-    if rows and sections:
-        return _draw_mixed(data)
-    if sections:
-        return _draw_sections(data)
-    return _draw_rows(data)
+    rows = data.get("rows", [])
+    sections = data.get("sections", [])
+    warn, footer = data.get("warn"), data.get("footer")
+    y = 156
+    tail = (80 if warn else 0) + (76 if footer else 28)
+    budget = 4096 - y - tail
+    row_h = 76 if len(rows) <= 10 else 64
+    expanded = not rows and len(sections) == 1
+    # In mixed mode reserve at least one section and space for an overflow count.
+    first = _section_layout(sections[0], expanded)[0] if sections else 0
+    n = min(len(rows), (budget - first) // row_h)
+    if n < len(rows):
+        n = (budget - first - 56) // row_h
+    used = n * row_h
+    layouts = []
+    for i, sec in enumerate(sections):
+        layout = _section_layout(sec, expanded)
+        reserve = 56 if n < len(rows) or i + 1 < len(sections) else 0
+        if used + layout[0] + reserve > budget:
+            break
+        layouts.append(layout)
+        used += layout[0]
+    hidden = len(rows) - n + len(sections) - len(layouts)
+    h = max(1000 if sections and not rows else 240, y + used + (56 if hidden else 0) + tail)
+    c = Canvas(width=750, height=h)
+    c.rounded_rect(0, 0, 749, h - 1, radius=28, fill="#ffffff", outline="#dfe5ed", outline_width=2)
+    _header(c, data, rows, sections)
+    for i, row in enumerate(rows[:n]):
+        if i:
+            c.line(44, y, 706, y)
+        _row(c, y + row_h // 2, row)
+        y += row_h
+    for i, layout in enumerate(layouts):
+        if i or n:
+            c.line(44, y, 706, y, color="#dfe5ed", width=2)
+        _section(c, y, sections[i], layout)
+        y += layout[0]
+    if hidden:
+        c.text(375, y + 28, f"还有 {hidden} 项未显示", anchor="mm", color="#607086")
+        y += 56
+    if warn:
+        c.rounded_rect(44, y + 12, 662, 56, radius=10, fill="#fff3df")
+        c.text(60, y + 40, warn, anchor="lm", size=17, color="#99540b", max_width=630)
+    if footer:
+        c.line(44, h - 76, 706, h - 76, color="#dfe5ed")
+        c.text(375, h - 40, footer, anchor="mm", size=16, color="#68778b", max_width=662)
+    return c
 
 
 SAMPLE = {
@@ -247,13 +170,13 @@ SAMPLE = {
     "subtitle": "群号 315471269 · 2026-12-27 10:00",
     "avatar": None,
     "rows": [
-        {"name": "词库", "on": True, "kind": "on"},
-        {"name": "AI 对话", "on": True, "kind": "mode", "label": "伪人"},
-        {"name": "视频解析", "on": True, "kind": "on"},
-        {"name": "点歌", "on": True, "kind": "on"},
-        {"name": "B 站推送", "on": True, "kind": "on"},
-        {"name": "JM 下载", "on": False, "kind": "on"},
-        {"name": "结婚", "on": False, "kind": "on"},
+        {"name": "词库", "on": True, "kind": "on", "command": "开启/关闭词库"},
+        {"name": "AI 对话", "on": True, "kind": "mode", "label": "伪人", "command": "开启/关闭AI对话"},
+        {"name": "视频解析", "on": True, "kind": "on", "command": "开启/关闭视频解析"},
+        {"name": "点歌", "on": True, "kind": "on", "command": "开启/关闭点歌"},
+        {"name": "B 站推送", "on": True, "kind": "on", "command": "开启/关闭B站推送"},
+        {"name": "JM 下载", "on": False, "kind": "on", "command": "开启/关闭jm下载"},
+        {"name": "结婚", "on": False, "kind": "on", "command": "开启/关闭结婚"},
     ],
     "sections": [],
     "warn": "",
@@ -263,6 +186,6 @@ SAMPLE = {
 TEMPLATE = TemplateSpec(
     purpose="status", name="classic",
     display_name="经典状态卡",
-    description="旧版白卡：开关行 / 在线状态块，保持原有观感。",
-    version="1.0.0", is_default=True, sample_data=SAMPLE, draw=draw,
+    description="经典白卡：开关统计、实例通道与告警，支持混合展示。",
+    version="1.0.1", is_default=True, sample_data=SAMPLE, draw=draw,
 )

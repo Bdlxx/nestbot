@@ -50,8 +50,22 @@ def status_words():
     return ["#状态"]
 
 
+def _toggle_hint(commands, default, enable="enable", disable="disable"):
+    start = commands.get(enable, "开启" + default if default else "")
+    stop = commands.get(disable, "关闭" + default if default else "")
+    if not all(isinstance(s, str) and s.strip() for s in (start, stop)):
+        return ""
+    start, stop = start.strip(), stop.strip()
+    if start.startswith("开启") and stop == "关闭" + start[2:]:
+        return "开启/" + stop
+    return f"{start} / {stop}"
+
+
 def _plugin_rows(gid):
-    """[{name, on, kind, indent, label}] —— 名称 + 开关；伪人模式挂在 AI 对话下面"""
+    """插件状态和开关命令；伪人模式挂在 AI 对话下面。"""
+    defaults = {"wordlib": "词库", "pseudo": "AI对话", "video_parser": "视频解析",
+                "marry": "结婚", "jm_downloader": "jm下载", "music_parser": "点歌",
+                "haruka": "B站推送"}
     rows = []
     try:
         import utils.plugin_toggle as pt
@@ -61,7 +75,14 @@ def _plugin_rows(gid):
         for k in keys:
             m = meta.get(k) or {}
             on = bool(pt.is_enabled(gid, k))
-            rows.append({"name": m.get("name_cn") or k, "on": on, "kind": "on" if on else "off"})
+            commands = {}
+            if m.get("config_file") and k != "video_parser":
+                from utils.command_table import _read_json
+                config = _read_json(os.path.join(_data_dir(), m["config_file"]))
+                if isinstance(config, dict) and isinstance(config.get("commands"), dict):
+                    commands = config["commands"]
+            rows.append({"name": m.get("name_cn") or k, "on": on, "kind": "on" if on else "off",
+                         "command": _toggle_hint(commands, defaults.get(k))})
             if k == "pseudo":
                 if on:
                     pseudo = _group_mode(gid) == "pseudo"
@@ -70,6 +91,7 @@ def _plugin_rows(gid):
                 else:
                     rows.append({"name": "伪人模式", "on": False, "kind": "off", "indent": True,
                                  "label": "普通"})
+                rows[-1]["command"] = _toggle_hint(commands, "伪人模式", "mode_on", "mode_off")
     except Exception as e:
         print(f"[状态] 读插件开关失败: {e}")
     return rows

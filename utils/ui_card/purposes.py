@@ -181,6 +181,7 @@ def validate_status(d):
             _opt_enum(row, "kind", p + ".kind", ROW_KINDS)
             _opt_bool(row, "indent", p + ".indent")
             _opt_str(row, "label", p + ".label")
+            _opt_str(row, "command", p + ".command")
 
     sections = []
     if "sections" in d:

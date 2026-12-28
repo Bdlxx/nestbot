@@ -103,7 +103,8 @@ utils/ui_card/
       "kind": "on",                     // 可缺省："on" | "off" | "mode"
                                         // 缺省 = on ? "on" : "off"；"mode" 用强调色
       "indent": false,                  // 可缺省 bool（子项缩进）
-      "label": ""                       // 可缺省 str（右侧小字，如 "普通"/"伪人"）
+      "label": "",                      // 可缺省 str（右侧小字，如 "普通"/"伪人"）
+      "command": "开启/关闭词库"        // 可缺省 str：插件开关命令提示（纯展示，不执行）
     }
   ],
   "sections": [                         // 可缺省 / []：实例在线状态块（#在线状态）
