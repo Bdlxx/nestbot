@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 
 import utils.log as _ulog
@@ -98,6 +99,37 @@ class OfficialGatePairingTest(unittest.TestCase):
         self.assertEqual(self.got[0]["user_id"], "2840771765")
         self.assertEqual(self.got[0]["_qq_official"]["user_openid"], "UOPEN")
         self.assertEqual(len(self.handled), 1)            # 官方放行后按 dedupe_key 合回同一条
+
+
+class VerifiedRebindTest(unittest.TestCase):
+    """QQ 官方换了同一个 QQ 的 openid 时，验证过的自动绑定应接管旧记录。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="dual-rebind-")
+        self.r = QQOfficialRuntime(self.tmp)
+        self.r.bindings.bind_group("GOPEN", "901287155", "测试群")
+        self.r.bindings.bind_user("OLDOPENID", "2840771765", "旧")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_true_at_verified_bind_replaces_old_openid(self):
+        self.r._cfg["QQ_AUTOBIND_SELF_QQ"] = "4016403846"
+        self.r._bind_codes[("GOPEN", "UOPEN")] = ("ABCD23", time.time() + 300)
+        self.r.observe_napcat_event({
+            "post_type": "message", "message_type": "group",
+            "user_id": "4016403846", "group_id": "901287155",
+            "message": [{"type": "markdown", "data": {"content": "..." }},
+                        {"type": "at", "data": {"qq": "2840771765"}},
+                        {"type": "text", "data": {"text": "\n绑定码：ABCD23"}}],
+        })
+        self.assertEqual((self.r.bindings.get_user("UOPEN") or {}).get("qq"), "2840771765")
+        self.assertIsNone(self.r.bindings.get_user("OLDOPENID"))
+
+    def test_dual_pairing_verified_bind_replaces_old_openid(self):
+        self.assertTrue(self.r.bind_identity("UOPEN", "2840771765"))
+        self.assertEqual((self.r.bindings.get_user("UOPEN") or {}).get("qq"), "2840771765")
+        self.assertIsNone(self.r.bindings.get_user("OLDOPENID"))
 
 
 if __name__ == "__main__":

@@ -433,6 +433,14 @@ class BindingStoreTest(unittest.TestCase):
         self.assertIn("已经绑定", msg)
         self.assertIsNone(self.store.get_user("OPENID2"))
 
+    def test_verified_auto_bind_replaces_stale_openid(self):
+        self.store.bind_user("OLDOPENID", "123456789", "旧openid")
+        ok, msg = self.store.bind_user("NEWOPENID", "123456789", "新openid", replace=True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.store.user_openid("123456789"), "NEWOPENID")
+        self.assertIsNone(self.store.get_user("OLDOPENID"))
+        self.assertEqual(self.store.get_user("NEWOPENID")["nickname"], "新openid")
+
     def test_group_bind_and_conflict(self):
         ok, _ = self.store.bind_group("GOPENID", "987654321", "测试群")
         self.assertTrue(ok)

@@ -82,14 +82,24 @@ class BindingStore:
                     return oid
         return ""
 
-    def bind_user(self, openid: str, qq: str, nickname: str = "") -> tuple[bool, str]:
+    def bind_user(self, openid: str, qq: str, nickname: str = "",
+                  *, replace: bool = False) -> tuple[bool, str]:
+        """绑定 openid→QQ。
+
+        replace=True 只给**已通过官方 @ / 双源内容配对验证**的自动绑定用：
+        QQ 官方偶尔会给同一个 QQ 发新的 openid（旧绑定成了悬空记录）；这时让
+        新 openid 接管这个 QQ，删掉旧的 users 记录。手动 /绑定QQ 仍然拒绝重复 QQ，
+        防止随便填别人的 QQ 号抢绑定。
+        """
         openid, qq = str(openid).strip(), str(qq).strip()
         if not QQ_RE.match(qq):
             return False, "QQ 号必须是 5~12 位纯数字"
         with self._lock:
             other = self.user_openid(qq)
             if other and other != openid:
-                return False, "这个 QQ 号已经绑定到另一个账号了；如确属本人，请让主人先解绑"
+                if not replace:
+                    return False, "这个 QQ 号已经绑定到另一个账号了；如确属本人，请让主人先解绑"
+                self.users.pop(other, None)
             self.users[openid] = {
                 "qq": qq,
                 "nickname": str(nickname or ""),

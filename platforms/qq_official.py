@@ -2275,7 +2275,7 @@ class QQOfficialRuntime:
                 need_user=True,
                 message_text="没找到验证码对应的 QQ 消息，请重新发送消息重试。")
             return True
-        ok, msg = self.bindings.bind_user(uoid, qq)
+        ok, msg = self.bindings.bind_user(uoid, qq, replace=True)   # 验证码证明身份
         if not ok:
             self._reply_text(event, f"绑定失败：{msg}")
             return True
@@ -2695,7 +2695,7 @@ class QQOfficialRuntime:
             cur = None
         if cur and str(cur.get("qq") or "") == qq:
             return False
-        ok, msg = self.bindings.bind_user(openid, qq)
+        ok, msg = self.bindings.bind_user(openid, qq, replace=True)  # 双源内容配对证明身份
         if not ok:
             _log(f"[自动绑定] {openid} → QQ {qq} 绑定被拒：{msg}")
             return False
@@ -2747,7 +2747,7 @@ class QQOfficialRuntime:
             qq = next((a for a in ats if a.isdigit()), "")
             if not qq:
                 return
-            ok, msg = self.bindings.bind_user(uoid, qq)
+            ok, msg = self.bindings.bind_user(uoid, qq, replace=True)  # 官方真@的 at 段证明身份
             if not ok:
                 _log(f"[自动绑定] 真@提醒 {uoid} → QQ {qq} 绑定被拒：{msg}")
                 return
@@ -2805,7 +2805,8 @@ class QQOfficialRuntime:
                 return
             qq = str(res.get("qq") or "")
             try:
-                ok, msg = self.bindings.bind_user(user_openid, qq, nickname=name)
+                ok, msg = self.bindings.bind_user(user_openid, qq, nickname=name,
+                                                   replace=True)  # 官方内容+昵称匹配证明身份
             except Exception as e:
                 _log(f"[自动绑定] 写用户绑定失败: {type(e).__name__}: {e}")
                 return
