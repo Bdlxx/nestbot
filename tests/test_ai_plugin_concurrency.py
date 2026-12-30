@@ -149,6 +149,71 @@ class AiPluginStabilityTest(unittest.TestCase):
             pp._process_ai_item = orig
             pp.CONFIG["session_idle_sec"] = 300
 
+    def test_reload_old_atexit_does_not_overwrite_new_history(self):
+        """重载账号后旧模块的 atexit 回调不得把 ai_history.json 覆盖回旧快照。"""
+        from utils.account import Account, use_account
+        from utils.plugin_loader import load_account_plugins, unload_account_plugins
+        import os
+        import json
+
+        tmp = tempfile.TemporaryDirectory(prefix="pseudo-reload-test-")
+        try:
+            plugins_dir = os.path.join(ROOT, "template_instance", "plugins")
+            hist = os.path.join(tmp.name, "data", "ai_history.json")
+            os.makedirs(os.path.dirname(hist), exist_ok=True)
+            with open(os.path.join(tmp.name, "config.json"), "w", encoding="utf-8") as f:
+                json.dump({"BOT_QQ": "9990010", "BOT_NAME": "测试AI"}, f)
+            acct = Account("9990010", tmp.name, "测试AI")
+
+            with use_account(acct):
+                mods, broken = load_account_plugins(acct, plugins_dir, names=["pseudo_persona"])
+            self.assertEqual(broken, {}, broken)
+            old = mods["pseudo_persona"]
+            old_callback = old._atexit_flush_history
+            old_cb = old._save_history_file
+            # 旧模块写 2 条并落盘
+            ev = {"post_type": "message", "message_type": "group", "group_id": "777",
+                  "user_id": "1", "message_id": 1, "sender": {"nickname": "u"}}
+            old.add_to_history(ev, "user", "old1")
+            old.add_to_history(ev, "user", "old2")
+            old_cb()
+            with open(hist, encoding="utf-8") as f:
+                self.assertEqual(len(json.load(f)["group_777"]), 2)
+
+            with use_account(acct):
+                unload_account_plugins(acct)
+                mods2, broken2 = load_account_plugins(acct, plugins_dir, names=["pseudo_persona"])
+            self.assertEqual(broken2, {}, broken2)
+            new = mods2["pseudo_persona"]
+            self.assertIsNot(new, old)
+            # 新模块写 5 条
+            for i in range(5):
+                new.add_to_history(ev, "user", f"new{i}")
+            new._save_history_file()
+            with open(hist, encoding="utf-8") as f:
+                expected = json.load(f)
+            self.assertEqual(len(expected["group_777"]), 7)   # 旧 2 条 + 新 5 条
+
+            # 执行旧回调（模拟旧模块 atexit 还挂在进程上）→ 不应覆盖
+            old_callback()
+            with open(hist, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), expected)
+            # 旧模块的 _on_unload 应已停掉旧 writer/atexit 注册
+            self.assertFalse(old._history_writer.is_alive())
+            with use_account(acct):
+                unload_account_plugins(acct)
+        finally:
+            tmp.cleanup()
+
+    def test_queue_options_exposed_in_schema_and_defaults(self):
+        self.assertEqual(self.pp.CONFIG["session_queue_max"], 8)
+        self.assertEqual(self.pp.CONFIG["session_idle_sec"], 300)
+        schema = self.pp.__config_schema__
+        self.assertEqual(schema["session_queue_max"]["path"], "session_queue_max")
+        self.assertEqual(schema["session_idle_sec"]["path"], "session_idle_sec")
+        self.assertTrue(schema["session_queue_max"].get("advanced"))
+        self.assertTrue(schema["session_idle_sec"].get("advanced"))
+
 
 if __name__ == "__main__":
     unittest.main()

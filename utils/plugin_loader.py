@@ -41,7 +41,21 @@ def plugin_names_for(account, plugins_dir):
 
 def unload_account_plugins(account):
     pkg = pkg_name(account)
-    for k in [k for k in sys.modules if k == pkg or k.startswith(pkg + ".")]:
+    names = [k for k in sys.modules if k == pkg or k.startswith(pkg + ".")]
+    # 可选 _on_unload() 钩子：在移除 sys.modules 之前调用（同一账号上下文）。
+    # 插件用它停后台 writer、最终刷盘、注销 atexit；未声明钩子的旧插件照旧卸载。
+    with use_account(account):
+        for name in list(names):
+            if name == pkg:
+                continue
+            mod = sys.modules.get(name)
+            hook = getattr(mod, "_on_unload", None)
+            if callable(hook):
+                try:
+                    hook()
+                except Exception as e:
+                    print(f"[插件卸载] {name} 的 _on_unload 失败: {type(e).__name__}: {e}")
+    for k in names:
         sys.modules.pop(k, None)
 
 

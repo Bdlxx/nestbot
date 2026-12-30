@@ -1,6 +1,7 @@
 """AI 对话联网搜索：官方服务端工具回落 + 本地 SearXNG function 工具循环。
 
-加载实例副本（740979632）里的插件实现；实例不存在时跳过。
+加载插件实现：优先 `.plugin-src` / `template_instance`，可用 PSEUDO_PLUGIN 覆盖；
+使用临时账号数据目录隔离，不依赖本机实例目录。
 不发起真实网络请求：monkeypatch _post_model 与 requests.get。
 """
 
