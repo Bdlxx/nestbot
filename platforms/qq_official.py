@@ -2596,22 +2596,9 @@ class QQOfficialRuntime:
     def _md_images_path(self) -> str:
         return os.path.join(self.dir, "data", "md_images.json")
 
-    def upload_markdown_image(self, data: bytes) -> str:
-        """图片素材上传（按内容 md5 复用，避免 100 张配额快速耗尽）。"""
-        import hashlib as _h
-        md5 = _h.md5(bytes(data or b"")).hexdigest()
-        cache = {}
+    @staticmethod
+    def _save_md_image_cache(path: str, cache: dict) -> None:
         try:
-            with open(self._md_images_path(), encoding="utf-8") as f:
-                cache = json.load(f) or {}
-        except Exception:
-            cache = {}
-        if isinstance(cache, dict) and cache.get(md5):
-            return str(cache[md5])
-        ref = self.api.upload_markdown_image(bytes(data))
-        try:
-            cache[md5] = ref
-            path = self._md_images_path()
             os.makedirs(os.path.dirname(path), exist_ok=True)
             tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -2619,6 +2606,50 @@ class QQOfficialRuntime:
             os.replace(tmp, path)
         except Exception as e:
             _log(f"保存素材缓存失败: {e}")
+
+    def upload_markdown_image(self, data: bytes) -> str:
+        """图片素材上传（按内容 md5 复用 90 天；过期清理重传，配额释放后自动恢复）。"""
+        import hashlib as _h
+        payload = bytes(data or b"")
+        if not payload:
+            raise QqApiError("上传素材为空")
+        md5 = _h.md5(payload).hexdigest()
+        path = self._md_images_path()
+        cache, file_mtime = {}, time.time()
+        try:
+            file_mtime = os.path.getmtime(path)
+            with open(path, encoding="utf-8") as f:
+                loaded = json.load(f) or {}
+            if isinstance(loaded, dict):
+                cache = loaded
+        except Exception:
+            cache = {}
+        now = time.time()
+        changed = False
+        # 旧格式是裸 ref 字符串：按缓存文件 mtime 计龄；新格式 {"ref","ts"} 按写入时间计龄。
+        # 官方 qqbot-media:// 90 天滑动有效，过期条目清理掉并触发重新上传。
+        for k, v in list(cache.items()):
+            ts = float(v.get("ts")) if isinstance(v, dict) and v.get("ts") is not None else file_mtime
+            if now - ts >= 90 * 86400:
+                cache.pop(k, None)
+                changed = True
+        entry = cache.get(md5)
+        ref = str((entry.get("ref") if isinstance(entry, dict) else entry) or "")
+        if ref:
+            if changed:
+                self._save_md_image_cache(path, cache)
+            return ref
+        try:
+            ref = self.api.upload_markdown_image(payload)
+        except QqApiError as e:
+            msg = str(e)
+            if "40035007" in msg or "quota exceeded" in msg.lower():
+                _log("[QQ官方] ⚠ 素材配额已满（40035007 markdown image quota exceeded）："
+                     "官方 100 张素材按 90 天滑动释放，到期后自动恢复；"
+                     f"当前缓存 {len(cache)} 条，图片将退回调用方降级处理")
+            raise
+        cache[md5] = {"ref": ref, "ts": now}
+        self._save_md_image_cache(path, cache)
         return ref
 
     def _active_denied_path(self) -> str:

@@ -127,7 +127,8 @@ def upload_markdown_image(data: bytes) -> str:
         return ""
     try:
         return str(_st().image_uploader(bytes(data)) or "")
-    except Exception:
+    except Exception as e:
+        print(f"[官方素材] 上传失败（调用方将降级）: {type(e).__name__}: {e}")
         return ""
 
 
