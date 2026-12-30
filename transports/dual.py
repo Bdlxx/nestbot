@@ -81,6 +81,10 @@ class DualHost:
                     pass
             return False
         self._running = True
+        try:
+            utils.api.set_capability_provider(self._capabilities_for)
+        except Exception as e:
+            self.log(f"[双接入] 安装能力提供者失败: {type(e).__name__}: {e}")
         self._refresh_health()
         bot_id = getattr(self.official.runtime.shim, "bot_id", "")
         if bot_id:
@@ -120,6 +124,7 @@ class DualHost:
             utils.api.set_send_router(None)
             utils.api.set_delete_handler(None)
             utils.api.set_http_backend(None)
+            utils.api.set_capability_provider(None)
         except Exception:
             pass
         try:
@@ -239,22 +244,28 @@ class DualHost:
 
     def _official_bound(self, event: dict) -> bool:
         try:
-            sid = str((event.get("_canonical") or {}).get("sid") or "")
-            if not sid.startswith("qq:"):
+            gid = self._group_id_from_event(event)
+            if not gid:
                 return False
-            gid = sid.split(":", 1)[-1]
             return bool(self.official.runtime.bindings.group_openid(gid))
         except Exception:
             return False
 
+    @staticmethod
+    def _group_id_from_event(event: dict) -> str:
+        """群号：优先 _canonical.sid，缺失时回退 OneBot 的 group_id（P1-6）。"""
+        sid = str(((event or {}).get("_canonical") or {}).get("sid") or "")
+        if sid.startswith("qq:"):
+            return sid.split(":", 1)[-1]
+        gid = str((event or {}).get("group_id") or "")
+        return gid if gid.isdigit() else ""
+
     def _prefer_transport(self, event: dict) -> str:
         """官方在这个会话里可用（已绑定群/在线）就优先官方发，即使入站是 NapCat 触发的。"""
         try:
-            canon = event.get("_canonical") or {}
-            sid = str(canon.get("sid") or "")
-            if not sid.startswith("qq:"):
+            gid = self._group_id_from_event(event)
+            if not gid:
                 return ""
-            gid = sid.split(":", 1)[-1]
             runtime = self.official.runtime
             if not self.official.online:
                 return ""
@@ -266,6 +277,20 @@ class DualHost:
             return "official"
         except Exception:
             return ""
+
+    def _capabilities_for(self, event=None):
+        """当前事件走哪条通道，就报哪条通道的能力（P1-7）。
+
+        双接入且官方在线/绑定 → official（markdown=True）；
+        否则 NapCat 能力（markdown=False）。插件用 ``utils.api.capabilities(event)``
+        即可，不用再管 has_send_router / 双接入 / 纯官方。
+        """
+        try:
+            if self.official.online and self._prefer_transport(event or {}) == "official":
+                return self.official.capabilities()
+            return self.napcat.capabilities()
+        except Exception:
+            return self.napcat.capabilities()
 
     def _http_route(self, action: str, params: dict):
         """dual 的 `http_get` 分流：数字 ID（QQ / 群号）走 NapCat，openid 走官方。

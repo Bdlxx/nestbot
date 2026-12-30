@@ -30,6 +30,10 @@ PATTERNS = [
     (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), "GitHub PAT"),
     # 私钥 PEM
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "私钥"),
+    # Cookie 形状（P0-3：真实 SESSDATA/sessionid 不能进源码或配置默认值）
+    (re.compile(r"SESSDATA=[A-Za-z0-9%+/=_.-]{8,}"), "硬编码 B 站 Cookie（SESSDATA）"),
+    (re.compile(r"bili_jct=[0-9a-fA-F]{8,}"), "硬编码 B 站 Cookie（bili_jct）"),
+    (re.compile(r"sessionid=[A-Za-z0-9%+/=_.-]{8,}"), "硬编码 Cookie（sessionid）"),
 ]
 
 SKIP_SUFFIX = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".zip", ".pyc",
@@ -70,6 +74,21 @@ class NoSecretsTest(unittest.TestCase):
                 bad.append(f"{rel}:{line} {why}")
         self.assertEqual(bad, [], "发现疑似凭据（改成从 config.json 读，别写进代码）：\n  - "
                          + "\n  - ".join(bad))
+
+    def test_video_parser_cookie_defaults_are_empty(self):
+        """P0-3：video_parser 的凭据字段默认值永远是空串（真实 Cookie 只存实例 config）。"""
+        import ast
+        p = ROOT / ".plugin-src" / "video_parser.py"
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        schema = None
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == "__config_schema__" for t in node.targets):
+                schema = ast.literal_eval(node.value)
+                break
+        self.assertIsInstance(schema, dict)
+        for key in ("douyin_cookie", "bili_cookie"):
+            self.assertEqual(schema[key].get("default"), "", key)
 
 
 if __name__ == "__main__":

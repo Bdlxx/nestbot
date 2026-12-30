@@ -33,11 +33,11 @@ class ConfigCacheTest(unittest.TestCase):
         self.path = os.path.join(self._tools, "cfg-%d.json" % os.getpid())
         uc.CONFIG_FILE = self.path
         self._write({"A": 1})
-        uc._CACHE["key"] = None
+        uc._CACHE.clear()
 
     def tearDown(self):
         self.uc.CONFIG_FILE = self._orig
-        self.uc._CACHE["key"] = None
+        self.uc._CACHE.clear()
         try:
             os.remove(self.path)
         except OSError:
@@ -78,7 +78,7 @@ class ConfigCacheTest(unittest.TestCase):
 
     def test_missing_file_returns_empty(self):
         os.remove(self.path)
-        self.uc._CACHE["key"] = None
+        self.uc._CACHE.clear()
         self.assertEqual({}, self.uc.load_config())
 
 

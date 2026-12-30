@@ -17,6 +17,9 @@ import sys
 import threading
 import time
 
+if sys.version_info < (3, 12):
+    raise SystemExit("NestBot 需要 Python 3.12 及以上版本，当前是 %s" % sys.version.split()[0])
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 

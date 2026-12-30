@@ -139,7 +139,14 @@ def _route(kind: str, order: list[str], caps: dict, seg=None,
                 return t, "", "sticker->image"
         return order[0], "", "sticker->image"
 
-    if kind in ("card", "json"):
+    if kind == "json":
+        # OneBot json 段只有 NapCat 能原样发（QQ 音乐 Ark）；官方侧只会被降级成文字。
+        for t in order:
+            if t != "official" and _supports(caps.get(t), "card_tuwen"):
+                return t, "", "native-json"
+        return order[0], "text", "json->text"
+
+    if kind == "card":
         for t in order:
             if _supports(caps.get(t), kind):
                 return t, "", "native-card"

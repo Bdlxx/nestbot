@@ -86,6 +86,14 @@ def _panel_allowed_bots(user_id):
 
 def handle_event(runtime, event):
     """transport 送上来的 OneBot v11 事件：主程序内建功能 → 插件链 → 内置 NoneBot。"""
+    if isinstance(event, dict) and not (event.get("_canonical") or {}).get("transport"):
+        try:
+            from core.canonical import ensure_canonical
+            _mode = str(getattr(runtime, "transport_kind", "") or "")
+            _tr = "official" if (event.get("_qq_official") or _mode == "official") else "napcat"
+            event = ensure_canonical(event, _tr, mode=_mode)
+        except Exception:
+            pass
     try:
         from utils.log import log, log_msg_event
         plugin_handlers = runtime.plugin_handlers
@@ -120,8 +128,12 @@ def handle_event(runtime, event):
                     if not _allowed:
                         send_message(event, "你还没有任何实例的管理权限（MASTER_QQ / ADMIN_QQ 都没有你）。")
                         return
+                    _base = _pt.panel_public_url(lambda k, d=None: _get_cfg(k, d))
+                    if not _base:
+                        send_message(event, "面板登录还没配置站点地址：请在实例 config.json 里设置 "
+                                            "PANEL_PUBLIC_URL（例如 https://面板域名）后重启。")
+                        return
                     _tok, _exp = _pt.issue(_pl_qq, _role, _allowed, _ttl)
-                    _base = str(_get_cfg("PANEL_PUBLIC_URL", "https://bot.bdlxx.com") or "").rstrip("/")
                     _link = f"{_base}/panel/#t={_tok}"
                     send_message(event, f"🔗 面板登录（{_ttl} 秒内有效，仅一次）：\n{_link}\n"
                                         f"打开即登录；过期就重新发「{_pl_cmd}」。")

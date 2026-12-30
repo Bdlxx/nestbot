@@ -212,3 +212,30 @@ def project(ce: dict, *, role: str = "primary", cid: Optional[str] = None) -> di
         "cid": cid,
     }
     return out
+
+
+def ensure_canonical(event: dict, transport: str, *, self_ids=(), mode: str = "") -> dict:
+    """确保插件链看到的事件带 ``_canonical``（2026-12-30 P1-6）。
+
+    双接入在线路径本来就走 Dispatcher.project() 注入；但纯官方/纯 NapCat 单通道
+    直接调 handle_event，之前没有任何 ``_canonical``。这里统一补上：
+    ``transport`` = 入站通道（official / napcat），``mode`` = 账号版本
+    （dual / official / napcat）。不修改原 dict，返回副本。
+    """
+    if not isinstance(event, dict):
+        return event
+    meta = event.get("_canonical")
+    if isinstance(meta, dict) and meta.get("transport"):
+        if mode:
+            meta.setdefault("mode", mode)
+        return event
+    try:
+        ce = canonicalize(transport, event, self_ids=self_ids)
+        out = project(ce)
+        out["_canonical"]["mode"] = mode or transport
+        return out
+    except Exception:
+        out = dict(event)
+        out["_canonical"] = {"transport": transport, "sid": None, "uid": None,
+                             "direction": "in", "mode": mode or transport}
+        return out

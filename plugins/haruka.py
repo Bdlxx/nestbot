@@ -65,6 +65,9 @@ __plugin_name_en__ = "haruka"
 __plugin_version__ = "1.0.0"
 __plugin_desc__ = "B站 UP 主动态/开播/下播推送到群，支持关注管理、@全体、权限开关"
 __plugin_author__ = "NestBot（移植自 HarukaBot）"
+__supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
+__required_capabilities__ = []
+
 
 # ============================================================================
 # 可配置项声明（面板据此**自动生成表单**，见 web/config_schema.py）
@@ -418,6 +421,10 @@ def _save_cfg():
             tmp = _CFG_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(_CFG, fh, ensure_ascii=False, indent=2)
+            try:
+                os.chmod(tmp, 0o600)
+            except Exception:
+                pass
             os.replace(tmp, _CFG_FILE)
         except Exception as exc:
             _plog("error", f"保存配置失败：{exc}")
@@ -1365,11 +1372,11 @@ def _official_group_ids() -> set:
 
 
 def _use_card(target) -> bool:
-    """这个推送目标用不用 markdown 卡片（仅双接入 + 官方在群 + 群聊）。"""
-    if not _has_router():
-        return False
+    """这个推送目标用不用 markdown 卡片（按通道能力，而不是按 / 双接入）。"""
     kind, ident = target
     if kind != "group":
+        return False
+    if not _has_markdown({"message_type": "group", "group_id": str(ident)}):
         return False
     try:
         from utils.group_state import official_in_group
@@ -1379,12 +1386,25 @@ def _use_card(target) -> bool:
 
 
 def _has_router():
-    """是否装了投递器（双接入）：装了才用官方 markdown 卡片，否则保持原来的文本推送。"""
+    """是否装了投递器（仅表示双接入投递器存在；不要再拿它判断 markdown）。"""
     try:
         from utils.api import has_send_router
         return bool(has_send_router())
     except Exception:
         return False
+
+
+def _has_markdown(event=None) -> bool:
+    """当前会话/通道是否支持官方 markdown 卡片（P1-7：纯官方版也能用）。"""
+    try:
+        from utils.api import capabilities
+        return bool(capabilities(event).get("markdown"))
+    except Exception:
+        try:
+            from utils.api import has_send_router
+            return bool(has_send_router())
+        except Exception:
+            return False
 
 
 def _now_str():
@@ -1913,8 +1933,15 @@ def _is_group_admin(gid, user_id):
         return cached[1]
     ok = False
     try:
-        resp = http_get("get_group_member_info", {"group_id": int(gid), "user_id": int(user_id)})
+        resp = http_get("get_group_member_info", {"group_id": str(gid), "user_id": str(user_id)})
         role = str(((resp or {}).get("data") or {}).get("role") or "")
+        if not role:
+            # 官方后端没有 get_group_member_info → 用成员列表兜底按字符串 ID 查
+            lst = http_get("get_group_member_list", {"group_id": str(gid)}) or {}
+            for m in (lst.get("data") or []):
+                if str((m or {}).get("user_id") or "") == str(user_id):
+                    role = str(m.get("role") or "")
+                    break
         ok = role in ("admin", "owner")
     except Exception as exc:
         _plog("warn", f"查询群成员身份失败（{gid}/{user_id}）：{exc}")
@@ -2234,9 +2261,9 @@ def _cmd_test(event, raw, keyword):
     _card_ok = False
     try:
         from utils.group_state import official_in_group
-        _card_ok = _has_router() and official_in_group(gid)
+        _card_ok = _has_markdown(event) and official_in_group(gid)
     except Exception:
-        _card_ok = _has_router() and gid in _official_group_ids()
+        _card_ok = _has_markdown(event) and gid in _official_group_ids()
     if _card_ok:
         send_message(event, [_markdown_push(
             f"{sample['name']} {sample['kind']}", _now_str(),

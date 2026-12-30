@@ -144,10 +144,10 @@ class ConfigCacheConcurrencyTest(unittest.TestCase):
             with open(os.path.join(d, "config.json"), "w", encoding="utf-8") as f:
                 json.dump({"BOT_NAME": name, "MASTER_QQ": [qq]}, f, ensure_ascii=False)
         self.accts = {a.qq: a for a in load_accounts(self.root)}
-        ucfg._CACHE["key"] = None
+        ucfg._CACHE.clear()
 
     def tearDown(self):
-        ucfg._CACHE["key"] = None
+        ucfg._CACHE.clear()
         self.tmp.cleanup()
 
     def test_concurrent_reads_stay_account_isolated(self):

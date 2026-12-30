@@ -1,4 +1,5 @@
 # NestBot 运行依赖
+# 运行环境要求：Python 3.12 及以上（web/ui_pages.py 等使用了 3.12 语法）
 #
 # 版本锁定说明：
 # - nonebot2 / nonebot-adapter-onebot 锁小版本，避免内置运行时被上游不兼容变更打断；

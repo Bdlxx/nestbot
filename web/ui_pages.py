@@ -228,6 +228,22 @@ def _manage(ctx):
     running = bool(info.get('running'))
     nc_title = '🤖 QQ 官方机器人' if official else ('🐱 NapCat 账号（普通 QQ）' if mode == 'dual' else '🐱 NapCat 账号')
     qr_btn = '' if official else '<button class="btn btn-primary" data-act="qr">📱 查看二维码</button>'
+    dual_official = ''
+    if mode == 'dual':
+        online = bool(offst.get('online'))
+        tag_cls = 'success' if online else 'danger'
+        state_txt = '在线' if online else '离线'
+        dual_official = f"""
+      <div class="card" style="margin-top:16px"><div class="card-header"><h3>🤖 官方机器人（合并版）</h3>
+        <span style="font-size:12px;color:var(--text-secondary)">{esc(mode_label)}</span></div>
+        <div class="card-body">
+          <div style="margin-bottom:10px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+            <span class="el-tag {tag_cls}">{state_txt}</span>
+            <span style="font-size:13px;font-weight:600">{esc(offst.get('name') or '')}</span>
+          </div>
+          <p class="cf-help" style="margin:0">状态来自 bot 写入的 data/qqbot_status.json（每 30 秒左右刷新）。
+          官方掉线不影响普通 QQ 通道；官方恢复后会自动重新成为主源。</p>
+        </div></div>"""
     return retired_banner + f"""
       <div class="card"><div class="card-header"><h3>🤖 Bot 管理</h3></div><div class="card-body">
         <div style="margin-bottom:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap" id="botStatusArea">
@@ -251,17 +267,7 @@ def _manage(ctx):
           <div style="font-size:13px;font-weight:600;margin-bottom:8px">📱 二维码</div>
           <div id="qrContainer">加载中...</div>
         </div>
-      </div></div>{f"""
-      <div class="card" style="margin-top:16px"><div class="card-header"><h3>🤖 官方机器人（合并版）</h3>
-        <span style="font-size:12px;color:var(--text-secondary)">{esc(mode_label)}</span></div>
-        <div class="card-body">
-          <div style="margin-bottom:10px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-            <span class="el-tag {'success' if offst.get('online') else 'danger'}">{'在线' if offst.get('online') else '离线'}</span>
-            <span style="font-size:13px;font-weight:600">{esc(offst.get('name') or '')}</span>
-          </div>
-          <p class="cf-help" style="margin:0">状态来自 bot 写入的 data/qqbot_status.json（每 30 秒左右刷新）。
-          官方掉线不影响普通 QQ 通道；官方恢复后会自动重新成为主源。</p>
-        </div></div>""" if mode == 'dual' else ''}"""
+      </div></div>{dual_official}"""
 
 
 def bot_status_html(info):
@@ -760,7 +766,7 @@ def _settings(ctx):
 
     # ---------- 面板安全：改面板密码 + 访问安全 + 登录/访问日志（2026-12-25） ----------
     sec = ctx.get('panel_security') or {}
-    sec_local = bool(sec.get('local_bypass', True))
+    sec_local = bool(sec.get('local_bypass', False))
     sec_default = bool(sec.get('password_is_default'))
     _mlbl = {'password': '密码登录', 'remember': '记住设备', 'local': '本机免密',
              'token': '一次性令牌', 'logout': '退出登录'}
@@ -1270,6 +1276,8 @@ def _plugin_info(ctx):
             <div><dt>作者</dt><dd>{esc(info.get('author') or '-')}</dd></div>
             <div><dt>配置文件</dt><dd>{esc(info.get('config_file') or '-')}</dd></div>
             <div><dt>配置项</dt><dd>{info.get('field_count') or 0} 项 · {len(groups)} 个分组</dd></div>
+            <div><dt>支持版本</dt><dd>{esc(' / '.join(info.get('supported_modes') or []) or '未声明')}</dd></div>
+            <div><dt>所需能力</dt><dd>{esc(' / '.join(info.get('required_capabilities') or []) or '无特殊要求')}</dd></div>
           </dl>
         </div>
       </div>

@@ -16,6 +16,9 @@ __plugin_name_en__ = "wordlib"
 __plugin_version__ = "1.0.0"
 __plugin_desc__ = "关键词匹配回复、签到好感度、自定义昵称、排行榜、赞我、转码"
 __plugin_author__ = "NestBot"
+__supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
+__required_capabilities__ = []
+
 
 # ============================================================================
 # 可配置项声明（面板据此**自动生成表单**，见 web/config_schema.py）
@@ -655,7 +658,7 @@ def load_messages():
                 messages = DEFAULT_MESSAGES.copy()
                 messages.update(custom)
                 return messages
-        except:
+        except Exception:
             pass
     return DEFAULT_MESSAGES.copy()
 
@@ -686,7 +689,7 @@ def load_sign_data():
                 data = json.load(f)
                 data.pop("_note", None)
                 return data
-        except:
+        except Exception:
             return {}
     return {}
 
@@ -698,7 +701,7 @@ def load_praise_data():
                 data = json.load(f)
                 data.pop("_note", None)
                 return data
-        except:
+        except Exception:
             return {}
     return {}
 
@@ -708,7 +711,7 @@ def _write_json(path, data):
         try:
             with open(path, "r", encoding="utf-8") as f:
                 note = json.load(f).get("_note")
-        except:
+        except Exception:
             note = None
     else:
         note = None
@@ -732,7 +735,7 @@ def load_user_data():
                 data = json.load(f)
                 data.pop("_note", None)
                 return data
-        except:
+        except Exception:
             return {}
     # 迁移旧数据
     old_favor_file = os.path.join(DATA_DIR, "favor_data.json")
@@ -747,7 +750,7 @@ def load_user_data():
                 old_favor = json.load(f)
                 for uid, favor in old_favor.items():
                     data.setdefault(uid, {})["favor"] = favor
-        except:
+        except Exception:
             pass
     if os.path.exists(old_nickname_file):
         try:
@@ -755,7 +758,7 @@ def load_user_data():
                 old_nickname = json.load(f)
                 for uid, nickname in old_nickname.items():
                     data.setdefault(uid, {})["nickname"] = nickname
-        except:
+        except Exception:
             pass
     save_user_data(data)
     _clean_old_data_files()
@@ -770,7 +773,7 @@ def _clean_old_data_files():
         if os.path.exists(path):
             try:
                 os.remove(path)
-            except:
+            except Exception:
                 pass
 # =============================================
 
@@ -790,7 +793,7 @@ def load_wordlib():
                             new_data[keyword] = replies
                     return new_data
                 return {}
-        except:
+        except Exception:
             return {}
     return {}
 
@@ -808,7 +811,7 @@ def load_admins():
                 admins = data.get("admins", [])
                 if isinstance(admins, list):
                     return admins
-    except:
+    except Exception:
         pass
     return []
 
@@ -1033,7 +1036,7 @@ def _do_rank(event, data=None):
                 members_data = http_get("get_group_member_list", {"group_id": group_id})
                 if members_data and members_data.get("status") == "ok":
                     members = members_data.get("data", [])
-            except:
+            except Exception:
                 pass
         member_dict = {str(m["user_id"]): m.get("nickname", "") for m in members}
         msg = get_message("rank_title", top=len(sorted_list))
@@ -1582,7 +1585,7 @@ def handle_message(event: dict, data: dict) -> bool:
                         min_val = int(parts[0])
                         max_val = int(parts[1])
                         return str(random.randint(min_val, max_val))
-                except:
+                except Exception:
                     pass
                 return match.group(0)
             reply_text = re.sub(r"\[r(\d+-\d+)\]", replace_random, reply_text)

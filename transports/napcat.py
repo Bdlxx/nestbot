@@ -53,6 +53,11 @@ class NapcatTransport(Transport):
     # ---- 生命周期 ----
     def start(self) -> None:
         self._stop_evt.clear()
+        try:
+            import utils.api as _api
+            _api.set_capability_provider(lambda event=None: self.capabilities())
+        except Exception:
+            pass
         self._app = self._app_factory(
             self.url,
             on_open=self._on_open,
@@ -111,6 +116,11 @@ class NapcatTransport(Transport):
         cur = utils.ws.get_ws()
         if cur is not None and (cur is ws or cur is proxy):
             utils.ws.set_ws(None)
+        try:
+            import utils.api as _api
+            _api.set_capability_provider(None)
+        except Exception:
+            pass
 
     def capabilities(self) -> Capabilities:
         # NapCat / OneBot v11：除 markdown / 结构化 ark 外基本都能发

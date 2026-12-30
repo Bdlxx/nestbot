@@ -15,9 +15,8 @@ CLI_BOT_QQ = None
 # 一条消息里主程序加插件会读十几次（群状态、权限、开关都要读）。
 # 用 (mtime_ns, size) 做 key：面板保存时是 tmp+replace，mtime 必变；
 # 磁盘上的文件被直接改/删除时也能正确失效。
-_CACHE = {"key": None, "data": {}}
-# 2026-12-27：单进程多账号 —— 这个全局槽会被多个账号线程并发读写；
-# 比较+返回、key+data 的更新都必须在锁内（否则可能返回别的账号的配置）。
+# P2-1（2026-12-30）：按 path 分槽（原来单槽全局，多账号交替读几乎次次失效）。
+_CACHE = {}                 # path -> (mtime_ns, size, data)
 _CACHE_LOCK = threading.RLock()
 
 
@@ -46,15 +45,16 @@ def load_config():
         key = (path, st.st_mtime_ns, st.st_size)
     except OSError:
         with _CACHE_LOCK:
-            _CACHE["key"], _CACHE["data"] = None, {}
+            _CACHE.pop(path, None)
         return {}
     with _CACHE_LOCK:
-        if _CACHE["key"] == key:
-            return _CACHE["data"]
+        ent = _CACHE.get(path)
+        if ent is not None and ent[0] == st.st_mtime_ns and ent[1] == st.st_size:
+            return ent[2]
     if not os.path.exists(path):
         print("警告：配置文件 config.json 不存在，将使用默认值（空字典）。")
         with _CACHE_LOCK:
-            _CACHE["key"], _CACHE["data"] = key, {}
+            _CACHE[path] = (st.st_mtime_ns, st.st_size, {})
         return {}
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -65,7 +65,10 @@ def load_config():
         print(f"读取配置文件失败: {e}")
         data = {}
     with _CACHE_LOCK:
-        _CACHE["key"], _CACHE["data"] = key, data
+        _CACHE[path] = (st.st_mtime_ns, st.st_size, data)
+        if len(_CACHE) > 128:
+            for k in list(_CACHE)[:64]:
+                _CACHE.pop(k, None)
     return data
 
 def get_config(key, default=None):

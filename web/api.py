@@ -13,6 +13,9 @@ import threading
 from functools import wraps
 from flask import Flask, Response, jsonify, request, send_from_directory, session, redirect
 
+if sys.version_info < (3, 12):
+    raise SystemExit("NestBot 需要 Python 3.12 及以上版本，当前是 %s" % sys.version.split()[0])
+
 # ====== 路径 ======
 STATIC_DIR = os.path.dirname(os.path.abspath(__file__))
 # 添加项目根目录到 Python 路径（使 import utils.* 可用）
@@ -100,21 +103,88 @@ app.permanent_session_lifetime = 86400  # 24小时过期
 LOGIN_ATTEMPTS = {}  # ip -> [timestamp, ...]
 MAX_LOGIN_ATTEMPTS = 5
 LOGIN_BLOCK_SECONDS = 900  # 15分钟
+_LOGIN_ATTEMPTS_LAST_SWEEP = 0.0
+
+def _trusted_proxies() -> set:
+    """反代地址白名单：只有直连对端在这些地址里才解析转发头。
+
+    默认只信任本机回环（nginx 与面板同机）；面板直接暴露公网时，
+    外部请求的 remote_addr 不在列表里 → 完全忽略 X-Forwarded-For。
+    """
+    try:
+        cfg = load_auth_config() or {}
+        raw = cfg.get('trusted_proxies')
+    except Exception:
+        raw = None
+    if raw is None:
+        raw = ['127.0.0.1', '::1']
+    if isinstance(raw, str):
+        raw = [x.strip() for x in raw.split(',') if x.strip()]
+    return {str(x).strip() for x in (raw or []) if str(x).strip()}
+
+
+def _ip_in_proxies(ip, proxies) -> bool:
+    """ip 是否属于可信代理（支持精确 IP 或 CIDR）。"""
+    ip = str(ip or '').strip()
+    if not ip:
+        return False
+    import ipaddress
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip in proxies
+    for entry in proxies:
+        try:
+            if '/' in entry:
+                if addr in ipaddress.ip_network(entry, strict=False):
+                    return True
+            elif addr == ipaddress.ip_address(entry):
+                return True
+        except ValueError:
+            continue
+    return False
+
 
 def _client_ip():
-    """真实客户端 IP：面板在 nginx 后面，remote_addr 恒为 127.0.0.1；
-    不取 X-Forwarded-For 的话所有人共用一个限流桶（一个人错 5 次全员锁 15 分钟）。"""
-    xff = (request.headers.get('X-Forwarded-For') or '').split(',')[0].strip()
-    if xff:
-        return xff
+    """真实客户端 IP。
+
+    安全约束（2026-12-30）：
+    - **只有**直连对端（request.remote_addr）是可信反代时才看转发头；
+    - X-Forwarded-For 从右往左取第一个不可信地址（忽略客户端伪造的左侧项）；
+    - 直连公网时伪造 X-Forwarded-For / X-Real-IP 完全无效。
+    """
+    peer = str(request.remote_addr or '').strip()
+    proxies = _trusted_proxies()
+    if not _ip_in_proxies(peer, proxies):
+        return peer or '127.0.0.1'
+    chain = [x.strip() for x in (request.headers.get('X-Forwarded-For') or '').split(',')
+             if x.strip()]
+    for part in reversed(chain):
+        if not _ip_in_proxies(part, proxies):
+            return part
     xr = (request.headers.get('X-Real-IP') or '').strip()
     if xr:
         return xr
-    return request.remote_addr or '127.0.0.1'
+    if chain:
+        return chain[0]
+    return peer or '127.0.0.1'
 
 
 def _check_login_rate_limit(ip):
+    global _LOGIN_ATTEMPTS_LAST_SWEEP
     now = time.time()
+    # P2-5：定期清理过期条目 + 限容量，避免随机 IP 把字典撑大
+    if len(LOGIN_ATTEMPTS) > 512 or now - _LOGIN_ATTEMPTS_LAST_SWEEP > 300:
+        _LOGIN_ATTEMPTS_LAST_SWEEP = now
+        for k in list(LOGIN_ATTEMPTS):
+            vals = [t for t in LOGIN_ATTEMPTS[k] if now - t < LOGIN_BLOCK_SECONDS]
+            if vals:
+                LOGIN_ATTEMPTS[k] = vals
+            else:
+                LOGIN_ATTEMPTS.pop(k, None)
+        if len(LOGIN_ATTEMPTS) > 2000:
+            for k in list(LOGIN_ATTEMPTS)[: len(LOGIN_ATTEMPTS) - 2000]:
+                LOGIN_ATTEMPTS.pop(k, None)
     if ip in LOGIN_ATTEMPTS:
         # 清理过期记录
         LOGIN_ATTEMPTS[ip] = [t for t in LOGIN_ATTEMPTS[ip] if now - t < LOGIN_BLOCK_SECONDS]
@@ -618,11 +688,18 @@ def _parse_ps_line(line: str, qq: str):
     return None
 
 
+_BOT_PROC_CACHE = {}
+
+
 def _bot_proc(b):
     """探测 bot 主进程（python3 main.py --bot-name ... --bot-qq ...）的真实状态。
     返回 (running, pid, uptime)。基于进程表而非 screen 会话：
     screen 窗口挂着不代表 bot 进程存活（进程退出/崩溃时 screen 仍在）。"""
     qq = str(b.get('qq') or '')
+    _ck = (qq, str(b.get('dir') or ''))
+    _ent = _BOT_PROC_CACHE.get(_ck)
+    if _ent is not None and time.time() - _ent[0] < 1.5:
+        return _ent[1]
     _ma, _mpid = _multi_state()
     if _ma is not None and qq in _ma:
         a = _ma.get(qq) or {}
@@ -631,7 +708,9 @@ def _bot_proc(b):
             uptime = int(max(0, time.time() - float(a.get('started_at') or 0))) if running else 0
         except Exception:
             uptime = 0
-        return running, (_mpid if running else ''), uptime
+        _res = (running, (_mpid if running else ''), uptime)
+        _BOT_PROC_CACHE[_ck] = (time.time(), _res)
+        return _res
     try:
         r = subprocess.run(["ps", "-eo", "pid,etimes,args"],
                            capture_output=True, text=True, timeout=5)
@@ -641,12 +720,21 @@ def _bot_proc(b):
                 continue
             pid, etimes = hit
             try:
-                return True, pid, int(etimes)
+                _res = (True, pid, int(etimes))
+                _BOT_PROC_CACHE[_ck] = (time.time(), _res)
+                return _res
             except (ValueError, TypeError):
-                return True, pid, 0
+                _res = (True, pid, 0)
+                _BOT_PROC_CACHE[_ck] = (time.time(), _res)
+                return _res
     except Exception:
         pass
-    return False, '', 0
+    _res = (False, '', 0)
+    _BOT_PROC_CACHE[_ck] = (time.time(), _res)
+    if len(_BOT_PROC_CACHE) > 256:
+        for _k in list(_BOT_PROC_CACHE)[:128]:
+            _BOT_PROC_CACHE.pop(_k, None)
+    return _res
 
 
 def _bot_info(b):
@@ -856,6 +944,10 @@ def write_json(path, data):
     tmp = path + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+    try:
+        os.chmod(tmp, 0o600)     # 可能含 API Key / Cookie / AppSecret（P2-10）
+    except Exception:
+        pass
     os.replace(tmp, path)
 
 # ====== 账号管理（2026-12-25 浏览器里添加/编辑/停用/删除账号）======
@@ -1557,14 +1649,16 @@ def _is_loopback_ip(ip):
 
 
 def _is_local_request():
-    return _is_loopback_ip(_client_ip())
+    # 只用直连对端判断「本机」，不信任任何可被客户端伪造的转发头
+    return _is_loopback_ip(request.remote_addr or '')
 
 
 def _local_bypass_on():
     try:
-        return bool(load_auth_config().get('local_bypass', True))
+        # 默认关闭：反代/正式部署下不要用「看起来像本机」的转发头换 master 会话
+        return bool(load_auth_config().get('local_bypass', False))
     except Exception:
-        return True
+        return False
 
 
 def _devices_path():
@@ -1765,7 +1859,7 @@ def _panel_security_ctx():
         cfg = load_auth_config() or {}
     except Exception:
         cfg = {}
-    return {'local_bypass': bool(cfg.get('local_bypass', True)),
+    return {'local_bypass': bool(cfg.get('local_bypass', False)),
             'password_is_default': bool(cfg.get('password_is_default')),
             'logins': _panel_log_tail('login', 25),
             'access': _panel_log_tail('access', 25),
@@ -2851,6 +2945,7 @@ def _plugin_info_data(pd, pkey, meta):
            'description': (meta or {}).get('description') or '',
            'config_file': (meta or {}).get('config_file') or '',
            'version': '', 'author': '', 'desc': '', 'doc': '',
+           'supported_modes': [], 'required_capabilities': [],
            'has_source': False, 'groups': [], 'field_count': 0,
            'readme': '', 'readme_path': ''}
     src = _plugin_source_path(pd, meta)
@@ -2883,6 +2978,16 @@ def _plugin_info_data(pd, pkey, meta):
                 for t in node.targets:
                     if isinstance(t, _ast.Name) and t.id in kmap and not out[kmap[t.id]]:
                         out[kmap[t.id]] = node.value.value
+            if isinstance(node, _ast.Assign) and isinstance(node.targets[0], _ast.Name) \
+                    and node.targets[0].id in ("__supported_modes__", "__required_capabilities__"):
+                try:
+                    val = _ast.literal_eval(node.value)
+                    if isinstance(val, (list, tuple, set)):
+                        key = ("supported_modes" if node.targets[0].id == "__supported_modes__"
+                               else "required_capabilities")
+                        out[key] = [str(x) for x in val]
+                except Exception:
+                    pass
     except Exception:
         pass
     try:
@@ -3354,36 +3459,8 @@ def _url_is_safe_outbound(url: str):
     返回 (ok, 原因)。面板对 `/model-test` 这类"替用户请求任意 URL"的接口必须先过这里，
     否则它就是一个带鉴权的内网读原语。
     """
-    import ipaddress
-    import socket
-    from urllib.parse import urlparse
-
-    try:
-        u = urlparse(str(url or "").strip())
-    except Exception:
-        return False, "地址无法解析"
-    if u.scheme not in ("http", "https"):
-        return False, "只允许 http/https"
-    host = u.hostname or ""
-    if not host:
-        return False, "缺少主机名"
-    port = u.port or (443 if u.scheme == "https" else 80)
-    try:
-        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
-    except Exception:
-        return False, f"域名解析失败：{host}"
-    if not infos:
-        return False, f"域名解析为空：{host}"
-    for info in infos:
-        ip = str(info[4][0])
-        try:
-            addr = ipaddress.ip_address(ip)
-        except Exception:
-            return False, f"IP 无法解析：{ip}"
-        if (addr.is_private or addr.is_loopback or addr.is_link_local
-                or addr.is_reserved or addr.is_multicast or addr.is_unspecified):
-            return False, f"目标是内网/回环地址：{ip}"
-    return True, ""
+    from utils import safe_http as _safe
+    return _safe.validate_url(url)
 
 
 @app.route('/api/bot/<num>/model-test', methods=['POST'])
@@ -3429,19 +3506,17 @@ def model_test(num):
     if not safe:
         return jsonify({'ok': False, 'data': {'error': f'地址不安全：{why}'}})
     import time as _t
-    try:
-        import requests as _req
-    except Exception as e:
-        return jsonify({'ok': False, 'data': {'error': f'requests 未安装: {e}'}})
+    from utils import safe_http as _safe
     t0 = _t.time()
     try:
-        r = _req.post(endpoint,
-                          headers={'Content-Type': 'application/json',
-                                   'Authorization': f'Bearer {key}'},
-                          json={'model': model,
-                                'messages': [{'role': 'user', 'content': '你好'}],
-                                'max_tokens': 8},
-                          timeout=(10, 40))
+        # 只解析一次 → 固定该公网 IP 建连（保留 TLS 证书/SNI 校验）→ 不跟随重定向
+        r = _safe.post_json(
+            endpoint,
+            {'model': model,
+             'messages': [{'role': 'user', 'content': '你好'}],
+             'max_tokens': 8},
+            headers={'Authorization': f'Bearer {key}'},
+            timeout=(10, 40), max_bytes=1_000_000)
         latency = int((_t.time() - t0) * 1000)
         body = {}
         try:

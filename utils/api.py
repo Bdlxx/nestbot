@@ -12,7 +12,7 @@ from utils.config import get_napcat_http, get_access_token
 class _ApiState:
     __slots__ = ("http_backend", "echo_callbacks", "echo_lock", "send_router",
                  "sent_routes", "delete_handler", "prefer_handler", "bound_handler",
-                 "image_uploader", "interaction_handlers")
+                 "image_uploader", "interaction_handlers", "capability_provider")
 
     def __init__(self):
         self.http_backend = None
@@ -25,6 +25,7 @@ class _ApiState:
         self.bound_handler = None
         self.image_uploader = None
         self.interaction_handlers = []
+        self.capability_provider = None
 
 
 _API_STATES = {}
@@ -169,8 +170,45 @@ def set_delete_handler(fn):
 
 
 def has_send_router():
-    """是否装了双接入投递器（插件据此决定能不能发 markdown 卡片）。"""
+    """是否装了双接入投递器。
+
+    只表示「双接入投递器在不在」，**不能**拿来判断能不能发 markdown 卡片
+    （纯官方版没有投递器但官方 markdown 可用）。请改用 ``capabilities(event)``。
+    """
     return _st().send_router is not None
+
+
+_CAPABILITY_KEYS = ("text", "image", "sticker", "voice", "video", "file",
+                    "forward", "card_tuwen", "markdown", "keyboard",
+                    "ark_send", "at_all", "quote", "recall_other",
+                    "member_list", "like")
+
+
+def set_capability_provider(fn):
+    """transport 层安装「当前会话能发什么」的提供者（P1-7）。"""
+    _st().capability_provider = fn
+
+
+def capabilities(event=None) -> dict:
+    """统一能力字典（插件不要再用 has_send_router() 判断 markdown）。
+
+    返回 ``{text,image,...,markdown,keyboard,...}`` 布尔字典；
+    没有安装提供者时只保证 text=True，其余 False（保守降级）。
+    """
+    prov = _st().capability_provider
+    if prov is not None:
+        try:
+            res = prov(event)
+        except Exception:
+            res = None
+        if res is not None:
+            if isinstance(res, dict):
+                return {k: bool(res.get(k, False)) for k in _CAPABILITY_KEYS}
+            try:
+                return {k: bool(getattr(res, k, False)) for k in _CAPABILITY_KEYS}
+            except Exception:
+                pass
+    return {k: (k == "text") for k in _CAPABILITY_KEYS}
 
 
 def upload_media(event, path):
@@ -451,6 +489,30 @@ def http_get_napcat(action, params=None):
         return None
     except Exception as e:
         print(f"HTTP请求异常: {e}")
+        return None
+
+
+def http_post_napcat(action, params=None, timeout=10):
+    """NapCat-only 动作（表情回应 / 发 Ark JSON / 发视频等）的统一出口（P1-9）。
+
+    不走平台后端：纯官方版没有 NapCat，调用方应先看 ``capabilities()``
+    （如 forward/ark_send）或 ``group_state.napcat_in_group`` 是否可用，
+    无能力就明确降级，而不是连接一个不存在的地址。
+    """
+    url = f"{_napcat_base()}/{action}"
+    query = {}
+    token = _napcat_token()
+    if token:
+        query["access_token"] = token
+    try:
+        resp = requests.post(url, params=query or None, json=dict(params or {}),
+                             timeout=float(timeout or 10))
+        if resp.status_code == 200:
+            return resp.json()
+        print(f"HTTP POST 请求失败: {resp.status_code}")
+        return None
+    except Exception as e:
+        print(f"HTTP POST 请求异常: {e}")
         return None
 
 

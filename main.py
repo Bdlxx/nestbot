@@ -16,6 +16,9 @@ import signal as _signal
 import sys
 import time
 
+if sys.version_info < (3, 12):
+    raise SystemExit("NestBot 需要 Python 3.12 及以上版本，当前是 %s" % sys.version.split()[0])
+
 import plugins
 from transports.napcat import NapcatTransport
 
@@ -235,6 +238,21 @@ else:
 
 def handle_event(event):
     """transport 送上来的 OneBot v11 事件：主程序内建功能 → 插件链 → 内置 NoneBot。"""
+    if isinstance(event, dict) and not (event.get("_canonical") or {}).get("transport"):
+        try:
+            from core.canonical import ensure_canonical
+            _trs = _get_cfg("TRANSPORTS", ["napcat"])
+            if isinstance(_trs, str):
+                _trs = [_trs]
+            _trs = [str(x) for x in (_trs or [])]
+            _mode = ("dual" if ("official" in _trs and "napcat" in _trs)
+                     else ("official" if (str(_get_cfg("PLATFORM", "") or "") == "qq_official"
+                                          or ("official" in _trs and "napcat" not in _trs))
+                           else "napcat"))
+            _tr = "official" if event.get("_qq_official") else "napcat"
+            event = ensure_canonical(event, _tr, mode=_mode)
+        except Exception:
+            pass
     try:
         from utils.log import log, log_msg_event
 
@@ -267,8 +285,12 @@ def handle_event(event):
                     if not _allowed:
                         send_message(event, "你还没有任何实例的管理权限（MASTER_QQ / ADMIN_QQ 都没有你）。")
                         return
+                    _base = _pt.panel_public_url(lambda k, d=None: _get_cfg(k, d))
+                    if not _base:
+                        send_message(event, "面板登录还没配置站点地址：请在实例 config.json 里设置 "
+                                            "PANEL_PUBLIC_URL（例如 https://面板域名）后重启。")
+                        return
                     _tok, _exp = _pt.issue(_pl_qq, _role, _allowed, _ttl)
-                    _base = str(_get_cfg("PANEL_PUBLIC_URL", "https://bot.bdlxx.com") or "").rstrip("/")
                     _link = f"{_base}/panel/#t={_tok}"
                     send_message(event, f"🔗 面板登录（{_ttl} 秒内有效，仅一次）：\n{_link}\n"
                                         f"打开即登录；过期就重新发「{_pl_cmd}」。")

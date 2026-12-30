@@ -50,12 +50,22 @@ class OfficialTransport(Transport):
     def start(self) -> None:
         self._runtime.start()
         self._online = bool(getattr(self._runtime, "_online", False))
+        try:
+            import utils.api as _api
+            _api.set_capability_provider(lambda event=None: self.capabilities())
+        except Exception:
+            pass
 
     def stop(self) -> None:
         try:
             self._runtime.stop()
         finally:
             self._online = False
+            try:
+                import utils.api as _api
+                _api.set_capability_provider(None)
+            except Exception:
+                pass
 
     @property
     def online(self) -> bool:

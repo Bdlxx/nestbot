@@ -53,10 +53,17 @@ class PanelSecurityLoginTest(unittest.TestCase):
             self.assertTrue(d["authenticated"])
             nt.assert_not_called()          # 本地免密不算“登录通知”
         self.assertEqual(api._panel_log_tail("login")[0]["method"], "local")
-        # 通过 nginx/CF 来的远程请求：XFF 是真实 IP → 不算本地
+        # 2026-12-30：本地免密只看 remote_addr，伪造 XFF 从公网来也进不去
         c2 = api.app.test_client()
-        d2 = c2.get("/api/check-auth", headers={"X-Forwarded-For": "8.8.8.8"}).get_json()
+        d2 = c2.get("/api/check-auth", environ_base={"REMOTE_ADDR": "203.0.113.9"},
+                    headers={"X-Forwarded-For": "127.0.0.1",
+                             "X-Real-IP": "127.0.0.1"}).get_json()
         self.assertFalse(d2["authenticated"])
+        # 本机 nginx（可信反代）转发的真实客户端 IP 仍可用于限流 / 日志
+        with api.app.test_request_context(
+                "/", environ_base={"REMOTE_ADDR": "127.0.0.1"},
+                headers={"X-Forwarded-For": "127.0.0.1, 8.8.8.8"}):
+            self.assertEqual(api._client_ip(), "8.8.8.8")
 
     def test_local_bypass_can_be_disabled(self):
         self.cfg["local_bypass"] = False
@@ -115,7 +122,7 @@ class PanelSecurityLoginTest(unittest.TestCase):
             s["bot_name"] = "依星"
         d = self.client.get("/api/panel-security").get_json()
         self.assertTrue(d["password_is_default"])
-        self.assertTrue(d["local_bypass"])
+        self.assertFalse(d["local_bypass"])
         r = self.client.post("/api/panel-security", json={"keep_default": True}, headers=self.h)
         self.assertTrue(r.get_json()["ok"])
         self.assertFalse(self.cfg.get("password_is_default"))

@@ -83,10 +83,36 @@ tui_infobox() {
 # ───────────────────────── 工具函数 ─────────────────────────
 
 gen_token() {
-    openssl rand -base64 12 2>/dev/null | tr -dc 'a-zA-Z0-9~!@#$%^&*_+' | head -c 16
+    openssl rand -hex 16 2>/dev/null
     if [[ $? -ne 0 || -z "$(openssl rand -base64 12 2>/dev/null)" ]]; then
         date +%s%N | md5sum | head -c 16
     fi
+}
+
+# 端口输入：必须 1–65535 的纯数字（P1-2：不再信任原样输入）
+tui_port() {
+    local title="$1" text="$2" init="$3" v
+    while :; do
+        v=$(tui_input "$title" "$text（1–65535）" "$init") || return 1
+        if [[ "$v" =~ ^[0-9]+$ ]] && (( 10#$v >= 1 && 10#$v <= 65535 )); then
+            echo "$((10#$v))"
+            return 0
+        fi
+        tui_msg "端口无效" "端口必须是 1–65535 的纯数字" >/dev/null 2>&1 || true
+    done
+}
+
+# 面板对外地址（可选）：『面板登录』免密链接用；留空=不签发
+ask_panel_public_url() {
+    local v
+    v=$(tui_input "面板访问地址（可选）" "用于 QQ 私聊『面板登录』的一次性免密链接。\n如通过域名/反代访问，请填完整地址，如 https://panel.example.com\n留空则禁用免密链接（仍可用密码/记住设备登录）。" "${PANEL_PUBLIC_URL:-}") || { echo ""; return 0; }
+    v=$(printf '%s' "$v" | sed 's/[[:space:]]*$//')
+    while [[ -n "$v" && ! "$v" =~ ^https?://[^[:space:]\"\'\\]+$ ]]; do
+        tui_msg "地址无效" "请以 http:// 或 https:// 开头，不能含空格或引号；留空表示不启用。" || { echo ""; return 0; }
+        v=$(tui_input "面板访问地址（可选）" "完整地址，如 https://panel.example.com；留空跳过" "") || { echo ""; return 0; }
+        v=$(printf '%s' "$v" | sed 's/[[:space:]]*$//')
+    done
+    echo "$v"
 }
 
 check_root() {
@@ -275,9 +301,9 @@ deploy_napcat_for_instance() {
         # 端口
         local http_port=3000 ws_port=3001 webui_port=6099
         if [[ "$network_mode" == "bridge" ]]; then
-            http_port=$(tui_input "HTTP端口" "HTTP API 端口" "$http_port")
-            ws_port=$(tui_input "WS端口" "WebSocket 端口" "$ws_port")
-            webui_port=$(tui_input "WebUI端口" "NapCat 管理面板端口" "$webui_port")
+            http_port=$(tui_port "HTTP端口" "HTTP API 端口" "$http_port") || return 1
+            ws_port=$(tui_port "WS端口" "WebSocket 端口" "$ws_port") || return 1
+            webui_port=$(tui_port "WebUI端口" "NapCat 管理面板端口" "$webui_port") || return 1
         fi
 
         # Token
@@ -289,17 +315,31 @@ deploy_napcat_for_instance() {
             [[ -z "$http_token" ]] && http_token=$(gen_token)
             ws_token=$(tui_password "WS Token" "输入 WS Token（留空自动生成）")
             [[ -z "$ws_token" ]] && ws_token=$(gen_token)
+            # Token 只允许 URL 安全字符；/ & " 会被写坏配置或 URL
+            if [[ ! "$http_token" =~ ^[A-Za-z0-9._~+-]+$ || ! "$ws_token" =~ ^[A-Za-z0-9._~+-]+$ ]]; then
+                err "Token 只能包含字母数字和 . _ ~ + -"
+                return 1
+            fi
         }
 
         # 写入配置
         local host_val="127.0.0.1"
         [[ "$network_mode" == "bridge" ]] && host_val="0.0.0.0"
-        sed -e "s/__HTTP_PORT__/$http_port/g" \
-            -e "s/__WS_PORT__/$ws_port/g" \
-            -e "s/__HTTP_TOKEN__/$http_token/g" \
-            -e "s/__WS_TOKEN__/$ws_token/g" \
-            -e "s/__HOST__/$host_val/g" \
-            "$TEMPLATES_DIR/napcat-onebot.json" > "$config_dir/onebot11_${qq}.json"
+        # JSON 用 Python 生成（不再 sed 拼 token：含 / & " 会破坏配置）
+        python3 - "$TEMPLATES_DIR/napcat-onebot.json" "$config_dir/onebot11_${qq}.json" \
+            "$http_port" "$ws_port" "$http_token" "$ws_token" "$host_val" <<'PYEOF'
+import json, sys
+src, dst, http_port, ws_port, http_token, ws_token, host = sys.argv[1:8]
+raw = open(src, encoding="utf-8").read().replace("__HTTP_PORT__", "0").replace("__WS_PORT__", "0")
+cfg = json.loads(raw)
+for s in (cfg.get("network", {}).get("httpServers") or []):
+    s.update(host=host, port=int(http_port), token=http_token)
+for s in (cfg.get("network", {}).get("websocketServers") or []):
+    s.update(host=host, port=int(ws_port), token=ws_token)
+with open(dst, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, ensure_ascii=False, indent=2)
+PYEOF
+        if [[ $? -ne 0 ]]; then err "NapCat 配置生成失败"; return 1; fi
         cp "$TEMPLATES_DIR/napcat.json" "$config_dir/napcat.json"
         ok "NapCat 配置已写入 $config_dir"
 
@@ -307,22 +347,24 @@ deploy_napcat_for_instance() {
         docker stop "$cname" 2>/dev/null; docker rm "$cname" 2>/dev/null
 
         # 创建容器
-        local cmd="docker run -d --name $cname --restart unless-stopped"
+        local -a cmd=(docker run -d --name "$cname" --restart unless-stopped)
         if [[ "$network_mode" == "host" ]]; then
-            cmd+=" --network host"
+            cmd+=(--network host)
         else
-            cmd+=" -p 127.0.0.1:${http_port}:3000 -p 127.0.0.1:${ws_port}:3001 -p 127.0.0.1:${webui_port}:6099"
+            cmd+=(-p "127.0.0.1:${http_port}:3000" -p "127.0.0.1:${ws_port}:3001" -p "127.0.0.1:${webui_port}:6099")
         fi
-        cmd+=" -v $config_dir:/app/napcat/config -v $cache_dir:/app/cache/images $NAPCAT_IMAGE"
+        cmd+=(-v "$config_dir:/app/napcat/config" -v "$cache_dir:/app/cache/images" "$NAPCAT_IMAGE")
 
-        info "执行: $cmd"
-        eval "$cmd" && ok "容器 $cname 创建成功" || { err "创建失败"; return 1; }
+        info "执行: ${cmd[*]}"
+        "${cmd[@]}" && ok "容器 $cname 创建成功" || { err "创建失败"; return 1; }
 
         # 更新实例信息
         INST_CONTAINER="$cname"
         INST_NAP_DIR="$nap_dir"
         INST_HTTP="http://127.0.0.1:$http_port"
-        INST_WS="ws://127.0.0.1:$ws_port/?access_token=$ws_token"
+        local _ws_token_enc
+        _ws_token_enc=$(TOKEN="$ws_token" python3 -c 'import os,urllib.parse; print(urllib.parse.quote(os.environ["TOKEN"], safe=""))')
+        INST_WS="ws://127.0.0.1:$ws_port/?access_token=$_ws_token_enc"
         INST_TOKEN="$http_token"
 
         tui_msg "NapCat 就绪" "实例 $qq 的 NapCat 容器已创建。\n\n启动后需扫码登录 QQ，可在「实例管理」中查看二维码。"
@@ -514,18 +556,27 @@ deploy_project_for_instance() {
         master_qq_list="[\"$master_qq\"]"
     fi
 
-    # 生成 config.json
-    cat > "$project_dir/config.json" <<-EOF
-{
-  "_note": "${bot_name}(QQ:${qq}) 机器人配置",
-  "BOT_NAME": "${bot_name}",
-  "MASTER_QQ": ${master_qq_list},
-  "BOT_QQ": ${qq},
-  "NAPCAT_HTTP": "${INST_HTTP}",
-  "ACCESS_TOKEN": "${INST_TOKEN}",
-  "WS_URL": "${INST_WS}"
+    # 生成 config.json（P0-2/P1-2：python json.dump；面板地址按实际填写）
+    local panel_url
+    panel_url=$(ask_panel_public_url)
+    python3 - "$project_dir/config.json" "$bot_name" "$qq" "$master_qq_list" \
+        "$INST_HTTP" "$INST_TOKEN" "$INST_WS" "$panel_url" <<'PYEOF'
+import json, sys
+path, name, qq, master_json, http, token, ws, panel_url = sys.argv[1:9]
+cfg = {
+    "_note": f"{name}(QQ:{qq}) 机器人配置",
+    "BOT_NAME": name,
+    "MASTER_QQ": json.loads(master_json),
+    "BOT_QQ": int(qq),
+    "NAPCAT_HTTP": http,
+    "ACCESS_TOKEN": token,
+    "WS_URL": ws,
 }
-EOF
+if panel_url:
+    cfg["PANEL_PUBLIC_URL"] = panel_url
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, ensure_ascii=False, indent=2)
+PYEOF
     ok "config.json 已生成"
 
     # 生成 wordlib_config.json
@@ -639,7 +690,7 @@ setup_webpanel_for_instance() {
     tui_yesno "公网访问" "是否开放公网访问？\n\n选择「是」则绑定 0.0.0.0（公网可访问）\n选择「否」则仅本机访问" && host="0.0.0.0"
 
     local port=8080
-    port=$(tui_input "Web端口" "输入 Web 面板端口\n（不要和其他实例重复）" "$port")
+    port=$(tui_port "Web端口" "输入 Web 面板端口（不要和其他实例重复）" "$port") || return 1
 
     local screen_name="web_${qq}"
 
@@ -740,23 +791,30 @@ PYEOF
 }
 
 _multi_write_config() {
-    local qq=$1 bot_name=$2 master_json=$3
+    local qq=$1 bot_name=$2 master_json=$3 panel_url=${4:-}
     local acct="$MULTI_ACCOUNTS_DIR/$qq"
     mkdir -p "$acct/data"
     local pj; pj=$(_multi_plugins_json)
-    cat > "$acct/config.json" <<EOF
-{
-  "_note": "${bot_name}(QQ:${qq}) 账号配置 — 单进程多账号（accounts/<QQ>）",
-  "BOT_NAME": "${bot_name}",
-  "MASTER_QQ": ${master_json},
-  "BOT_QQ": ${qq},
-  "NAPCAT_HTTP": "${INST_HTTP}",
-  "ACCESS_TOKEN": "${INST_TOKEN}",
-  "WS_URL": "${INST_WS}",
-  "NAPCAT_CACHE_HOST": "${INST_NAP_DIR}/cache/images",
-  "PLUGINS": ${pj}
+    python3 - "$acct/config.json" "$bot_name" "$qq" "$master_json" "$INST_HTTP" \
+        "$INST_TOKEN" "$INST_WS" "$INST_NAP_DIR" "$pj" "$panel_url" <<'PYEOF'
+import json, sys
+path, name, qq, master_json, http, token, ws, nap_dir, plugins_json, panel_url = sys.argv[1:11]
+cfg = {
+    "_note": f"{name}(QQ:{qq}) 账号配置 — 单进程多账号（accounts/<QQ>）",
+    "BOT_NAME": name,
+    "MASTER_QQ": json.loads(master_json),
+    "BOT_QQ": int(qq),
+    "NAPCAT_HTTP": http,
+    "ACCESS_TOKEN": token,
+    "WS_URL": ws,
+    "NAPCAT_CACHE_HOST": f"{nap_dir}/cache/images",
+    "PLUGINS": json.loads(plugins_json),
 }
-EOF
+if panel_url:
+    cfg["PANEL_PUBLIC_URL"] = panel_url
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, ensure_ascii=False, indent=2)
+PYEOF
     ok "账号配置: $acct/config.json （PLUGINS: $pj）"
 }
 
@@ -902,7 +960,9 @@ multi_deploy_account() {
     INST_BOT_NAME="$bot_name"
     save_instance "$qq"
 
-    _multi_write_config "$qq" "$bot_name" "$master_qq_list"
+    local panel_url
+    panel_url=$(ask_panel_public_url)
+    _multi_write_config "$qq" "$bot_name" "$master_qq_list" "$panel_url"
     _multi_init_wordlib "$qq" "$bot_name"
 
     multi_install_service
@@ -1334,7 +1394,7 @@ EOF
         tui_yesno "公网访问" "是否开放公网访问？\n\n选择「是」则绑定 0.0.0.0（公网可访问）\n选择「否」则仅本机访问" && host="0.0.0.0"
 
         local port=8080
-        port=$(tui_input "端口" "Web 面板监听端口" "8080")
+        port=$(tui_port "端口" "Web 面板监听端口" "8080") || return 1
 
         cat > /etc/systemd/system/mybot-api.service <<-EOF
 [Unit]

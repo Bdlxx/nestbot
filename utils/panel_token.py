@@ -19,11 +19,26 @@ except ImportError:          # Windows 端不跑这个模块，留个兜底
 
 
 def _home():
-    return os.environ.get("ASTERCORE_HOME") or "/root/botnest"
+    # 与 web/api.py 同仓同 root：独立启动面板未设 ASTERCORE_HOME 也能读到同一份令牌
+    return os.environ.get("ASTERCORE_HOME") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def token_file():
     return os.path.join(_home(), "data", "panel_tokens.json")
+
+
+def panel_public_url(get_cfg):
+    """面板登录链接用的站点根地址；未配置返回空串（调用方拒绝签发）。
+
+    2026-12-30：原来三处入口把默认域名硬编码成作者域名，不留神会把
+    一次性免密令牌发到第三方站点。这里统一收口，只认显式配置。
+    """
+    base = str(get_cfg("PANEL_PUBLIC_URL", "") or "").strip().rstrip("/")
+    if not base:
+        return ""
+    if base.startswith("http://") or base.startswith("https://"):
+        return base
+    return "https://" + base
 
 
 def _sha(token):
