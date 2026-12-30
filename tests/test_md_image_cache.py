@@ -100,6 +100,69 @@ class MdImageCacheTest(unittest.TestCase):
         finally:
             uapi.set_image_uploader(old)
 
+    def test_img_host_upload_bearer_and_sha256_url(self):
+        from utils import img_host
+        cfg = {"token": "KEY123", "api_base": "https://api.example.com",
+               "public_base": "https://img.example.com"}
+        sha = hashlib.sha256(self.data).hexdigest()
+        with mock.patch.object(img_host.requests, "post") as post:
+            post.return_value = type("R", (), {"status_code": 200, "text": "{}",
+                                               "json": lambda self: {"code": 0}})()
+            url = img_host.img_host_put(self.data, config=cfg)
+        self.assertEqual(url, f"https://img.example.com/{sha}.jpg")
+        args, kwargs = post.call_args
+        self.assertEqual(args[0], "https://api.example.com/v1/img/upload")
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer KEY123")
+        self.assertEqual(kwargs["files"]["file"][0], f"{sha}.jpg")
+        self.assertEqual(kwargs["files"]["file"][1], self.data)
+
+    def test_img_host_http_and_api_errors(self):
+        from utils import img_host
+        cfg = {"token": "KEY123", "api_base": "https://api.example.com",
+               "public_base": "https://img.example.com"}
+        with mock.patch.object(img_host.requests, "post") as post:
+            post.return_value = type("R", (), {"status_code": 401, "text": "missing_key"})()
+            with self.assertRaises(RuntimeError) as cm:
+                img_host.img_host_put(self.data, config=cfg)
+            self.assertIn("401", str(cm.exception))
+        with mock.patch.object(img_host.requests, "post") as post:
+            post.return_value = type("R", (), {"status_code": 200, "text": "{}",
+                                               "json": lambda self: {"code": 403, "msg": "forbidden"}})()
+            with self.assertRaises(RuntimeError) as cm:
+                img_host.img_host_put(self.data, config=cfg)
+            self.assertIn("forbidden", str(cm.exception))
+
+    def test_load_img_host_config_incomplete(self):
+        from utils import img_host
+        p = os.path.join(self.tmp.name, "img_host.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"api_base": "https://api.bdlxx.com"}, f)
+        with mock.patch.dict(os.environ, {"BDLXX_IMG_TOKEN": ""}):
+            self.assertEqual(img_host.load_img_host_config(p), {})
+
+    def test_runtime_prefers_img_host_and_never_expires_permanent_cache(self):
+        from utils import img_host
+        api = FakeApi()
+        self.rt.api = api
+        cfg = {"token": "KEY123", "api_base": "https://api.example.com",
+               "public_base": "https://img.example.com"}
+        url = f"https://img.example.com/{hashlib.sha256(self.data).hexdigest()}.jpg"
+        with mock.patch.object(img_host, "load_img_host_config", return_value=cfg), \
+             mock.patch.object(img_host, "img_host_put", return_value=url) as put:
+            ref = self.rt.upload_markdown_image(self.data)
+            self.assertEqual(ref, url)
+            put.assert_called_once()
+        self.assertEqual(api.calls, 0)  # 未消耗官方素材配额
+        with open(self.path, encoding="utf-8") as f:
+            cache = json.load(f)
+        self.assertTrue(cache[self.md5].get("permanent"))
+        # 把自建图床缓存条目标成 91 天，不应被 90 天 TTL 清掉
+        cache[self.md5]["ts"] = time.time() - 91 * 86400
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(cache, f)
+        self.assertEqual(self.rt.upload_markdown_image(self.data), url)
+        self.assertEqual(api.calls, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

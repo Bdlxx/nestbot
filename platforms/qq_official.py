@@ -2608,7 +2608,7 @@ class QQOfficialRuntime:
             _log(f"保存素材缓存失败: {e}")
 
     def upload_markdown_image(self, data: bytes) -> str:
-        """图片素材上传（按内容 md5 复用 90 天；过期清理重传，配额释放后自动恢复）。"""
+        """图片上传：优先自建图床（无官方 100 张配额/90 天过期），未配置或失败再回落官方素材。"""
         import hashlib as _h
         payload = bytes(data or b"")
         if not payload:
@@ -2627,8 +2627,11 @@ class QQOfficialRuntime:
         now = time.time()
         changed = False
         # 旧格式是裸 ref 字符串：按缓存文件 mtime 计龄；新格式 {"ref","ts"} 按写入时间计龄。
-        # 官方 qqbot-media:// 90 天滑动有效，过期条目清理掉并触发重新上传。
+        # 官方 qqbot-media:// 90 天滑动有效，过期条目清理掉并触发重新上传；
+        # 自建图床条目（permanent/r2=True）无有效期，不按 90 天清理。
         for k, v in list(cache.items()):
+            if isinstance(v, dict) and (v.get("permanent") or v.get("r2")):
+                continue
             ts = float(v.get("ts")) if isinstance(v, dict) and v.get("ts") is not None else file_mtime
             if now - ts >= 90 * 86400:
                 cache.pop(k, None)
@@ -2639,6 +2642,18 @@ class QQOfficialRuntime:
             if changed:
                 self._save_md_image_cache(path, cache)
             return ref
+        # ① 自建图床 api.bdlxx.com（sha256 内容寻址，无配额限制）
+        try:
+            from utils.img_host import img_host_put, load_img_host_config
+            if load_img_host_config():
+                ref = img_host_put(payload)
+                if ref:
+                    cache[md5] = {"ref": ref, "ts": now, "permanent": True}
+                    self._save_md_image_cache(path, cache)
+                    return ref
+        except Exception as e:
+            _log(f"[官方素材] 自建图床上传失败，回落官方素材: {type(e).__name__}: {e}")
+        # ② 官方素材库（100 张配额，90 天滑动有效）
         try:
             ref = self.api.upload_markdown_image(payload)
         except QqApiError as e:
