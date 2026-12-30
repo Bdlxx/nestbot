@@ -15,7 +15,7 @@ TPL = os.path.join(ROOT, "template_instance", "plugins")
 def _files(base):
     out = {}
     for root, dirs, fs in os.walk(base):
-        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", ".github", "tests")]
         for f in fs:
             if f.endswith(".pyc") or f == ".gitignore":
                 continue

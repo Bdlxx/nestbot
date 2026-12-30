@@ -49,7 +49,8 @@ class PluginMetadataTest(unittest.TestCase):
 
     def test_versions_bumped(self):
         for name, d in self.meta.items():
-            self.assertTrue(str(d.get("__plugin_version__", "")).startswith(("1.0.1", "1.6.1")),
+            self.assertTrue(str(d.get("__plugin_version__", "")).startswith(
+                ("1.0.1", "1.1.0", "1.6.1", "1.7.0")),
                             f"{name} 版本未随元数据修复 bump")
 
 
