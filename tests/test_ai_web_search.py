@@ -5,13 +5,28 @@
 """
 
 import importlib
+import importlib.util
+import json
 import os
 import sys
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-INST = os.path.join(ROOT, "740979632")
-PLUGIN = os.path.join(INST, "plugins", "pseudo_persona.py")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+
+def _plugin_candidates():
+    out = []
+    if os.environ.get("PSEUDO_PLUGIN"):
+        out.append(os.environ["PSEUDO_PLUGIN"])
+    out += [os.path.join(ROOT, ".plugin-src", "pseudo_persona.py"),
+            os.path.join(ROOT, "template_instance", "plugins", "pseudo_persona.py")]
+    return out
+
+
+PLUGIN = next((p for p in _plugin_candidates() if os.path.isfile(p)), _plugin_candidates()[0])
 
 
 class FakeResp:
@@ -30,12 +45,34 @@ def _msg(content="", tool_calls=None):
     return m
 
 
-@unittest.skipUnless(os.path.isfile(PLUGIN), "需要 740979632 实例副本")
+@unittest.skipUnless(os.path.isfile(PLUGIN), "需要 .plugin-src 或 template_instance 插件副本")
 class AiWebSearchTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, INST)
-        cls.pp = importlib.import_module("plugins.pseudo_persona")
+        from utils.account import Account, use_account
+        cls._tmp = tempfile.TemporaryDirectory(prefix="pseudo-web-test-")
+        os.makedirs(os.path.join(cls._tmp.name, "data"), exist_ok=True)
+        with open(os.path.join(cls._tmp.name, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"BOT_QQ": "9990001", "BOT_NAME": "测试AI"}, f)
+        acct = Account("9990001", cls._tmp.name, "测试AI")
+        cls.acct = acct
+        with use_account(acct):
+            spec = importlib.util.spec_from_file_location("pseudo_persona_web_test", PLUGIN)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        cls.pp = mod
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def setUp(self):
+        from utils.account import use_account
+        self._acct_ctx = use_account(self.acct)
+        self._acct_ctx.__enter__()
+
+    def tearDown(self):
+        self._acct_ctx.__exit__(None, None, None)
 
     def test_tool_schema(self):
         t = self.pp._WEB_SEARCH_TOOL
