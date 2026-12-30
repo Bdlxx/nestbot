@@ -69,9 +69,13 @@ class AiExtensionsTest(unittest.TestCase):
         self._ctx.__exit__(None, None, None)
 
     def test_version_bumped(self):
-        self.assertEqual(self.pp.__plugin_version__, "1.3.0")
+        self.assertEqual(self.pp.__plugin_version__, "1.4.0")
 
     def test_web_search_help_mentions_self_hosted(self):
+        item = self.pp.__config_schema__["web_search_enabled"]
+        self.assertTrue(item["default"])
+        self.assertEqual(item["group"], "普通模式")
+        self.assertTrue(self.pp.CONFIG["web_search_enabled"])
         help_text = self.pp.__config_schema__["web_search_enabled"]["help"]
         self.assertIn("SearXNG", help_text)
         self.assertIn("不使用模型厂商", help_text)
