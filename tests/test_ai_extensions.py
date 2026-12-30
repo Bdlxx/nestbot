@@ -1,4 +1,4 @@
-"""AI 对话扩展接缝：ToolRegistry、Gemini 原生联网、统一模型调用口与记忆回退。
+"""AI 对话扩展接缝：SearchService、ToolRegistry、预取搜索、统一调用口与记忆回退。
 
 加载插件实现：优先 `.plugin-src`，可用 PSEUDO_PLUGIN 覆盖；
 使用临时账号数据目录隔离，不发起真实网络请求。
@@ -63,16 +63,118 @@ class AiExtensionsTest(unittest.TestCase):
         from utils.account import use_account
         self._ctx = use_account(self.acct)
         self._ctx.__enter__()
+        self.pp._SEARCH_CACHE.clear()
 
     def tearDown(self):
         self._ctx.__exit__(None, None, None)
 
     def test_version_bumped(self):
-        self.assertEqual(self.pp.__plugin_version__, "1.2.0")
+        self.assertEqual(self.pp.__plugin_version__, "1.3.0")
 
-    def test_web_search_help_mentions_gemini_grounding(self):
+    def test_web_search_help_mentions_self_hosted(self):
         help_text = self.pp.__config_schema__["web_search_enabled"]["help"]
-        self.assertIn("google_search", help_text)
+        self.assertIn("SearXNG", help_text)
+        self.assertIn("不使用模型厂商", help_text)
+        self.assertIn("web_search_cache_sec", self.pp.__config_schema__)
+        self.assertIn("web_search_max_results", self.pp.__config_schema__)
+
+    def test_search_service_cache_dedup_and_truncation(self):
+        gets = []
+
+        def fake_get(url, params=None, timeout=None):
+            gets.append(params["q"])
+            return FakeResp(200, {"results": [
+                {"title": "A", "url": "https://a", "content": "x" * 500},
+                {"title": "B", "url": "https://a", "content": "dup"},
+                {"title": "C", "url": "https://c", "content": "ok"},
+            ]})
+
+        orig = self.pp.requests.get
+        self.pp.requests.get = fake_get
+        try:
+            first = self.pp._SEARCH_SERVICE.search(["q1"])
+            second = self.pp._SEARCH_SERVICE.search(["q1"])
+        finally:
+            self.pp.requests.get = orig
+        self.assertEqual(gets, ["q1"])  # 第二次走缓存
+        self.assertEqual(len(first), 2)
+        self.assertEqual(len(second), 2)
+        self.assertEqual(len(first[0]["content"]), self.pp.SearchService.SNIPPET_MAX)
+        text = self.pp._SEARCH_SERVICE.format(first)
+        self.assertIn("SearXNG", text)
+        self.assertIn("https://c", text)
+
+    def test_search_service_no_cache_on_failure(self):
+        gets = []
+
+        def fake_get(url, params=None, timeout=None):
+            gets.append(params["q"])
+            return FakeResp(500, {})
+
+        orig = self.pp.requests.get
+        self.pp.requests.get = fake_get
+        try:
+            self.assertEqual(self.pp._SEARCH_SERVICE.search(["bad"]), [])
+            self.assertEqual(self.pp._SEARCH_SERVICE.search(["bad"]), [])
+        finally:
+            self.pp.requests.get = orig
+        self.assertEqual(len(gets), 2)
+
+    def test_search_cue_and_query_guess(self):
+        self.assertTrue(self.pp._needs_web_search("今天天气怎么样？"))
+        self.assertTrue(self.pp._needs_web_search("最新 deepseek 模型价格"))
+        self.assertFalse(self.pp._needs_web_search("嗯嗯好的"))
+        self.assertFalse(self.pp._needs_web_search("hi"))
+        queries = self.pp._guess_search_queries("@测试AI 今天天气？2026年最新新闻？")
+        self.assertEqual(len(queries), 2)
+        self.assertNotIn("@测试AI", " ".join(queries))
+
+    def test_prefetch_search_reply_injects_block(self):
+        seen = {}
+        orig_plain = self.pp._plain_reply
+        orig_get = self.pp.requests.get
+
+        def fake_plain(mc, key, msgs, attempt, proto, **kw):
+            seen["proto"] = proto
+            seen["msgs"] = list(msgs)
+            return "预取结果回答", None
+
+        def fake_get(url, params=None, timeout=None):
+            return FakeResp(200, {"results": [
+                {"title": "今日要闻", "url": "https://daily.example", "content": "摘要"}]})
+
+        self.pp._plain_reply = fake_plain
+        self.pp.requests.get = fake_get
+        try:
+            text, err = self.pp._prefetch_search_reply(
+                {"protocol": "gemini", "model": "gemini-2.5-flash"}, "k",
+                [{"role": "user", "content": "今天有什么新闻？"}], "G")
+        finally:
+            self.pp._plain_reply = orig_plain
+            self.pp.requests.get = orig_get
+        self.assertEqual(text, "预取结果回答")
+        self.assertIsNone(err)
+        self.assertEqual(seen["proto"], "gemini")
+        self.assertIn("今日要闻", seen["msgs"][-1]["content"])
+
+    def test_search_reply_gemini_uses_prefetch(self):
+        seen = {}
+        orig_prefetch = self.pp._prefetch_search_reply
+
+        def fake_prefetch(mc, key, msgs, attempt, **kw):
+            seen["attempt"] = attempt
+            return "预取答案", None
+
+        self.pp._prefetch_search_reply = fake_prefetch
+        try:
+            text, err = self.pp._search_reply(
+                {"protocol": "gemini", "model": "gemini-2.5-flash"}, "k",
+                [{"role": "user", "content": "天气?"}], "G")
+        finally:
+            self.pp._prefetch_search_reply = orig_prefetch
+        self.assertEqual(text, "预取答案")
+        self.assertIsNone(err)
+        self.assertEqual(seen["attempt"], "G")
 
     def test_tool_registry(self):
         reg = self.pp.ToolRegistry()
@@ -85,81 +187,6 @@ class AiExtensionsTest(unittest.TestCase):
                      lambda args: 1 / 0)
         self.assertIn("工具失败", reg.call("boom", {}))
         self.assertIn("web_search", {s["function"]["name"] for s in self.pp._TOOLS.schemas()})
-
-    def test_gemini_search_reply_grounding(self):
-        seen = {}
-
-        def fake_post(url, headers=None, json=None, timeout=None):
-            seen["url"] = url
-            seen["json"] = json
-            return FakeResp(200, {
-                "candidates": [{
-                    "content": {"parts": [{"text": "今天 30 度"}]},
-                    "groundingMetadata": {"groundingChunks": [
-                        {"web": {"uri": "https://weather.example"}}]},
-                }]
-            })
-
-        orig = self.pp.requests.post
-        self.pp.requests.post = fake_post
-        try:
-            text, err = self.pp._gemini_search_reply(
-                {"protocol": "gemini", "model": "gemini-2.5-flash",
-                 "url": "https://generativelanguage.googleapis.com/v1beta"},
-                "k", [{"role": "user", "content": "天气?"}], "G")
-        finally:
-            self.pp.requests.post = orig
-        self.assertEqual(text, "今天 30 度")
-        self.assertIsNone(err)
-        self.assertEqual(seen["json"].get("tools"), [{"google_search": {}}])
-        self.assertIn(":generateContent", seen["url"])
-
-    def test_gemini_search_reply_400_degrades_to_plain(self):
-        calls = []
-        orig_post = self.pp.requests.post
-        orig_plain = self.pp._plain_reply
-
-        def fake_post(url, headers=None, json=None, timeout=None):
-            calls.append(json)
-            return FakeResp(400, {"error": {"status": "INVALID_ARGUMENT"}})
-
-        def fake_plain(mc, key, msgs, attempt, proto, **kw):
-            self.assertEqual(proto, "gemini")
-            return "普通回答", None
-
-        self.pp.requests.post = fake_post
-        self.pp._plain_reply = fake_plain
-        try:
-            text, err = self.pp._gemini_search_reply(
-                {"protocol": "gemini", "model": "gemini-2.5-flash"}, "k",
-                [{"role": "user", "content": "天气?"}], "G")
-        finally:
-            self.pp.requests.post = orig_post
-            self.pp._plain_reply = orig_plain
-        self.assertEqual(text, "普通回答")
-        self.assertIsNone(err)
-        self.assertEqual(calls[0].get("tools"), [{"google_search": {}}])
-        self.assertEqual(len(calls), 1)  # 降级没有再发第二次原生请求
-
-    def test_search_reply_gemini_uses_grounding(self):
-        seen = {}
-        orig = self.pp.requests.post
-
-        def fake_post(url, headers=None, json=None, timeout=None):
-            seen["json"] = json
-            return FakeResp(200, {"candidates": [
-                {"content": {"parts": [{"text": "联网答案"}]}}]})
-
-        self.pp.requests.post = fake_post
-        try:
-            text, err = self.pp._search_reply(
-                {"protocol": "gemini", "model": "gemini-2.5-flash"}, "k",
-                [{"role": "user", "content": "新闻?"}], "G")
-        finally:
-            self.pp.requests.post = orig
-        self.assertEqual(text, "联网答案")
-        self.assertIsNone(err)
-        self.assertEqual(seen["json"].get("tools"), [{"google_search": {}}])
 
     def test_call_model_fallback_without_health_side_effects(self):
         orig_targets = self.pp._targets
