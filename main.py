@@ -175,39 +175,6 @@ for finder, name, ispkg in pkgutil.iter_modules(plugins.__path__):
         else:
             print(f"  ✓ {cn} v{ver}")
 
-# ====== 内置 NoneBot 运行时（阶段 2；config.json 的 NESTBOT_ENABLED 打开才生效）======
-# 不额外起进程、不让 NapCat 多连一条 WS：NoneBot 用 none 驱动跑在本进程自己的
-# asyncio 事件循环里，发送仍走 utils.api（见 nestbot/transport.py）。
-_nestbot = None
-
-
-def _init_nestbot():
-    """按配置装配内置 NoneBot；没装依赖 / 没开开关时保持 None，行为与改动前一致。"""
-    global _nestbot
-    try:
-        from nestbot.runtime import build_from_config
-    except Exception as e:
-        print(f"[NoneBot] nestbot 包不可用（{type(e).__name__}: {e}），跳过内置运行时")
-        return
-    try:
-        _nestbot = build_from_config(
-            _get_cfg, instance_root=os.path.dirname(os.path.abspath(__file__)))
-    except Exception as e:
-        import traceback
-        print(f"[NoneBot] 装配失败: {type(e).__name__}: {e}")
-        traceback.print_exc()
-        _nestbot = None
-        return
-    if _nestbot is None:
-        print("[NoneBot] 未启用（实例 config.json 里加 \"NESTBOT_ENABLED\": true 可开启）")
-        return
-    if _nestbot.start(timeout=60):
-        print(f"[NoneBot] 内置运行时就绪，已载入插件: {_nestbot.loaded_plugins or '（无）'}")
-    else:
-        _nestbot = None
-        print("[NoneBot] 启动失败，已跳过（老功能不受影响）")
-
-
 # ====== 配置热重载：Web 端保存后通过 SIGUSR1 通知各插件重新加载配置 ======
 
 
@@ -237,7 +204,7 @@ else:
 
 
 def handle_event(event):
-    """transport 送上来的 OneBot v11 事件：主程序内建功能 → 插件链 → 内置 NoneBot。"""
+    """transport 送上来的 OneBot v11 事件：主程序内建功能 → 插件链。"""
     if isinstance(event, dict) and not (event.get("_canonical") or {}).get("transport"):
         try:
             from core.canonical import ensure_canonical
@@ -348,17 +315,16 @@ def handle_event(event):
             except Exception as _e:
                 print(f"[在线状态] 处理失败: {_e}")
 
-        # ===== 消息处理管线（阶段 1/2）=====
-        # WS payload → 协议适配器转 NestEvent → 词库等老插件链 → 内置 NoneBot 注入
-        # 老插件先跑（字母序、首个返回 True 独占），未处理时才交给 NoneBot，
-        # 现在还没有冲突策略，所以这是最保守的先后关系（阶段 3 再细化）。
+        # ===== 消息处理管线 =====
+        # WS payload → 协议适配器转规范化事件 → 主程序内建指令 → 插件链
+        # 插件按字母序跑，首个返回 True 独占事件。
         handled = False
         for handler in plugin_handlers:
             pname = plugin_meta_by_handler.get(handler, '')
             from utils.log import set_current_plugin
             set_current_plugin(pname)
             try:
-                # 单个插件抛异常只算"没处理"，不能让它吃掉后面所有插件 + 内置 NoneBot
+                # 单个插件抛异常只算"没处理"，不能让它吃掉后面所有插件
                 handled = run_plugin(handler, event, name=pname)
             finally:
                 set_current_plugin(None)
@@ -366,13 +332,6 @@ def handle_event(event):
                 if pname and event.get("post_type") == "message":
                     log('info', f'处理 <- 插件「{pname}」')
                 break
-
-        # NoneBot 内置运行时（NESTBOT_ENABLED 打开时才有值）
-        if not handled and _nestbot is not None:
-            try:
-                _nestbot.submit(event)
-            except Exception as e:
-                print(f"[NoneBot] 事件注入失败: {type(e).__name__}: {e}")
     except Exception as e:
         import traceback
         print(f"处理事件出错: {e}")
@@ -380,8 +339,6 @@ def handle_event(event):
 
 
 def main():
-    _init_nestbot()
-
     # P1：本地消息库（只写不读；config.json 里 STORE.enabled=false 可整体旁路）
     store = None
     try:
@@ -414,8 +371,6 @@ def main():
                     host.stop()
                 if store is not None:
                     store.close()
-                if _nestbot is not None:
-                    _nestbot.stop()
                 return
             print("[双接入] 启动失败，回落 NapCat-only")
         except (Exception, SystemExit) as e:
@@ -434,8 +389,6 @@ def main():
         transport.stop()
         if store is not None:
             store.close()
-        if _nestbot is not None:
-            _nestbot.stop()
 
 
 if __name__ == "__main__":

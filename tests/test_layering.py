@@ -9,11 +9,10 @@
     - 任何包都不许 import web（面板永远是最外层）。
     - transports 不许 import delivery / plugins（通道层不该知道投递器和业务）。
     - delivery 不许 import transports（投递器只认 core 的 Capabilities 契约）。
-    - platforms（协议层）不许 import plugins / transports（协议不该知道业务和通道）。
-    - nestbot（内嵌 NoneBot 的适配层）不许 import core 及线上四层。
+     - platforms（协议层）不许 import plugins / transports（协议不该知道业务和通道）。
 
 扫描范围：
-    只扫主仓的框架包（core / utils / plugins / transports / platforms / delivery / nestbot / web）。
+    只扫主仓的框架包（core / utils / plugins / transports / platforms / delivery / web）。
     `template_instance/plugins/` 与 `.plugin-src/` 是部署副本/插件仓 checkout，不属于主仓框架源码，
     故意不扫；它们与主仓 `plugins/` 的一致性由 `docs/框架分层评审.md` §5.6 的同步要求保证。
     将来新增 `app/`（组装层）时，记得把它加进 SCAN 并补上它的 FORBIDDEN 规则。
@@ -35,13 +34,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # 顶层包 → 禁止 import 的顶层包（严格规则，不允许例外）
 FORBIDDEN = {
-    "core": {"utils", "plugins", "platforms", "transports", "delivery", "web", "nestbot"},
-    "utils": {"core", "plugins", "platforms", "transports", "delivery", "web", "nestbot"},
-    "plugins": {"core", "platforms", "transports", "delivery", "web", "nestbot"},
+    "core": {"utils", "plugins", "platforms", "transports", "delivery", "web"},
+    "utils": {"core", "plugins", "platforms", "transports", "delivery", "web"},
+    "plugins": {"core", "platforms", "transports", "delivery", "web"},
     "transports": {"delivery", "plugins", "web"},
     "platforms": {"plugins", "transports", "delivery", "web"},
     "delivery": {"plugins", "transports", "web"},
-    "nestbot": {"core", "plugins", "platforms", "transports", "delivery", "web"},
     "web": set(),  # 最外层，可以 import 任何东西
 }
 
@@ -68,7 +66,7 @@ KNOWN_BACK_EDGES = {
 }
 
 # 扫哪些目录（主仓框架源码；部署副本 template_instance / .plugin-src 不扫，见文件头）
-SCAN = ("core", "utils", "plugins", "transports", "platforms", "delivery", "nestbot", "web")
+SCAN = ("core", "utils", "plugins", "transports", "platforms", "delivery", "web")
 
 
 def _top(name: str) -> str:

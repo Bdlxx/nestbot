@@ -2,7 +2,7 @@
 
 - 由 AccountManager 给每个账号生成 runtime（plugin_handlers / plugin_meta_by_handler / …）
 - 进来时账号上下文已经绑定（use_account），所以 utils.* 全部按当前账号工作
-- 内置 NoneBot 暂不支持单进程多账号（_nestbot 恒 None）
+- 事件经主程序内建指令后交给插件链（字母序、首个返回 True 独占）
 """
 import json
 import os
@@ -12,8 +12,6 @@ from utils.api import send_message
 from utils.command_table import build_command_table
 from utils.config import get_config as _get_cfg
 from utils.plugin_runner import run_plugin
-
-_nestbot = None   # 单进程多账号暂不装内置 NoneBot
 
 
 def _is_master(user_id):
@@ -85,7 +83,7 @@ def _panel_allowed_bots(user_id):
 
 
 def handle_event(runtime, event):
-    """transport 送上来的 OneBot v11 事件：主程序内建功能 → 插件链 → 内置 NoneBot。"""
+    """transport 送上来的 OneBot v11 事件：主程序内建功能 → 插件链。"""
     if isinstance(event, dict) and not (event.get("_canonical") or {}).get("transport"):
         try:
             from core.canonical import ensure_canonical
@@ -191,17 +189,16 @@ def handle_event(runtime, event):
             except Exception as _e:
                 print(f"[在线状态] 处理失败: {_e}")
 
-        # ===== 消息处理管线（阶段 1/2）=====
-        # WS payload → 协议适配器转 NestEvent → 词库等老插件链 → 内置 NoneBot 注入
-        # 老插件先跑（字母序、首个返回 True 独占），未处理时才交给 NoneBot，
-        # 现在还没有冲突策略，所以这是最保守的先后关系（阶段 3 再细化）。
+        # ===== 消息处理管线 =====
+        # WS payload → 协议适配器转规范化事件 → 主程序内建指令 → 插件链
+        # 插件按字母序跑，首个返回 True 独占事件。
         handled = False
         for handler in plugin_handlers:
             pname = plugin_meta_by_handler.get(handler, '')
             from utils.log import set_current_plugin
             set_current_plugin(pname)
             try:
-                # 单个插件抛异常只算"没处理"，不能让它吃掉后面所有插件 + 内置 NoneBot
+                # 单个插件抛异常只算"没处理"，不能让它吃掉后面所有插件
                 handled = run_plugin(handler, event, name=pname)
             finally:
                 set_current_plugin(None)
@@ -209,13 +206,6 @@ def handle_event(runtime, event):
                 if pname and event.get("post_type") == "message":
                     log('info', f'处理 <- 插件「{pname}」')
                 break
-
-        # NoneBot 内置运行时（NESTBOT_ENABLED 打开时才有值）
-        if not handled and _nestbot is not None:
-            try:
-                _nestbot.submit(event)
-            except Exception as e:
-                print(f"[NoneBot] 事件注入失败: {type(e).__name__}: {e}")
     except Exception as e:
         import traceback
         print(f"处理事件出错: {e}")

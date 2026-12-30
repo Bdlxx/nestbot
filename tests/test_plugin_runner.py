@@ -1,7 +1,7 @@
 """插件失败隔离（2026-12-04，对应审查 S1-7）。
 
 回归背景：`main.py` 的插件链只有 `try/finally`（清插件名），没有 `except`：
-单个插件抛异常会冒到外层兜底，**后面所有插件和内置 NoneBot 都收不到这条消息**。
+单个插件抛异常会冒到外层兜底，**后面所有插件都收不到这条消息**。
 `utils/plugin_runner.run_plugin` 负责把异常与慢调用挡在单个插件边界内。
 
 跑法：python -m unittest tests.test_plugin_runner -v

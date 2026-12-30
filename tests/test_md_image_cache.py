@@ -125,12 +125,14 @@ class MdImageCacheTest(unittest.TestCase):
             with self.assertRaises(RuntimeError) as cm:
                 img_host.img_host_put(self.data, config=cfg)
             self.assertIn("401", str(cm.exception))
+            self.assertNotIn("missing_key", str(cm.exception))
         with mock.patch.object(img_host.requests, "post") as post:
             post.return_value = type("R", (), {"status_code": 200, "text": "{}",
-                                               "json": lambda self: {"code": 403, "msg": "forbidden"}})()
+                                                "json": lambda self: {"code": 403, "msg": "forbidden"}})()
             with self.assertRaises(RuntimeError) as cm:
                 img_host.img_host_put(self.data, config=cfg)
-            self.assertIn("forbidden", str(cm.exception))
+            self.assertIn("403", str(cm.exception))
+            self.assertNotIn("forbidden", str(cm.exception))
 
     def test_load_img_host_config_incomplete(self):
         from utils import img_host
@@ -139,6 +141,93 @@ class MdImageCacheTest(unittest.TestCase):
             json.dump({"api_base": "https://api.bdlxx.com"}, f)
         with mock.patch.dict(os.environ, {"BDLXX_IMG_TOKEN": ""}):
             self.assertEqual(img_host.load_img_host_config(p), {})
+
+    def test_img_host_defaults_empty_and_requires_all_three_fields(self):
+        """N-3：默认不硬编码作者域名，且 api_base/public_base/token 必须显式齐全。"""
+        from utils import img_host
+        self.assertEqual(img_host.DEFAULT_API_BASE, "")
+        self.assertEqual(img_host.DEFAULT_PUBLIC_BASE, "")
+        p = os.path.join(self.tmp.name, "img_host.json")
+        cases = [
+            {"token": "KEY", "api_base": "https://api.example.com"},
+            {"token": "KEY", "public_base": "https://img.example.com"},
+            {"api_base": "https://api.example.com", "public_base": "https://img.example.com"},
+        ]
+        with mock.patch.dict(os.environ, {"BDLXX_IMG_TOKEN": ""}):
+            for raw in cases:
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(raw, f)
+                self.assertEqual(img_host.load_img_host_config(p), {}, raw)
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"token": "KEY", "api_base": "https://api.example.com",
+                           "public_base": "https://img.example.com"}, f)
+            self.assertEqual(img_host.load_img_host_config(p), {
+                "token": "KEY", "api_base": "https://api.example.com",
+                "public_base": "https://img.example.com"})
+
+    def test_img_host_rejects_invalid_urls(self):
+        """N-3：非 https / userinfo / query / fragment / 非法主机一律拒绝，Bearer Key 不外发。"""
+        from utils import img_host
+        bad_urls = [
+            "http://api.example.com",
+            "https://user:pass@api.example.com",
+            "https://api.example.com?token=1",
+            "https://api.example.com/#frag",
+            "https://api.example.com@evil.com",
+            "https://bad host/",
+            "not-a-url",
+        ]
+        p = os.path.join(self.tmp.name, "img_host.json")
+        for bad in bad_urls:
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"token": "KEY123", "api_base": bad,
+                           "public_base": "https://img.example.com"}, f)
+            with mock.patch.dict(os.environ, {"BDLXX_IMG_TOKEN": ""}):
+                self.assertEqual(img_host.load_img_host_config(p), {}, bad)
+            with mock.patch.object(img_host.requests, "post") as post:
+                with self.assertRaises(RuntimeError, msg=bad):
+                    img_host.img_host_put(self.data, config={
+                        "token": "KEY123", "api_base": bad,
+                        "public_base": "https://img.example.com"})
+                post.assert_not_called()
+        # public_base 同样校验
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"token": "KEY123", "api_base": "https://api.example.com",
+                       "public_base": "http://img.example.com"}, f)
+        with mock.patch.dict(os.environ, {"BDLXX_IMG_TOKEN": ""}):
+            self.assertEqual(img_host.load_img_host_config(p), {})
+
+    def test_img_host_uses_https_url_from_response_without_public_base(self):
+        """N-3 兼容性：public_base 缺失但响应 JSON 给了合法 https url，仍可直接使用。"""
+        from utils import img_host
+        cfg = {"token": "KEY123", "api_base": "https://api.example.com"}
+        url = "https://cdn.example.net/abc.jpg"
+        with mock.patch.object(img_host.requests, "post") as post:
+            post.return_value = type("R", (), {"status_code": 200, "text": "{}",
+                                               "json": lambda self: {"code": 0, "url": url}})()
+            self.assertEqual(img_host.img_host_put(self.data, config=cfg), url)
+        # 非 https 的返回 url 不可信
+        with mock.patch.object(img_host.requests, "post") as post:
+            post.return_value = type("R", (), {"status_code": 200, "text": "{}",
+                                               "json": lambda self: {"code": 0, "url": "http://evil.test/x"}})()
+            with self.assertRaises(RuntimeError):
+                img_host.img_host_put(self.data, config=cfg)
+
+    def test_img_host_allowed_hosts_whitelist(self):
+        from utils import img_host
+        cfg = {"token": "KEY123", "api_base": "https://api.example.com",
+               "public_base": "https://img.example.com"}
+        with mock.patch.object(img_host.requests, "post") as post:
+            with self.assertRaises(RuntimeError):
+                img_host.img_host_put(self.data, config=cfg, allowed_hosts=("api.trusted.com",))
+            post.assert_not_called()
+        p = os.path.join(self.tmp.name, "img_host.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        with mock.patch.dict(os.environ, {"BDLXX_IMG_TOKEN": ""}):
+            self.assertEqual(img_host.load_img_host_config(p, allowed_hosts=("api.trusted.com",)), {})
+            self.assertEqual(img_host.load_img_host_config(
+                p, allowed_hosts=("api.example.com", "img.example.com")), cfg)
 
     def test_runtime_prefers_img_host_and_never_expires_permanent_cache(self):
         from utils import img_host

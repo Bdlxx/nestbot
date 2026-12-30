@@ -34,7 +34,7 @@ MAIN_URL = "https://codeload.github.com/Bdlxx/nestbot/tar.gz/refs/heads/master"
 PLUGIN_URL = "https://codeload.github.com/Bdlxx/nestbot-Plugins/tar.gz/refs/heads/main"
 
 # 主仓里属于「运行代码」的目录 / 文件（tests docs dev 等开发信息不在内）
-RUNTIME_DIRS = ("app", "assets", "core", "db", "delivery", "nestbot", "nonebot_plugins", "ops",
+RUNTIME_DIRS = ("app", "assets", "core", "db", "delivery", "ops",
                 "platforms", "searxng", "templates", "transports", "utils", "web", "脚本")
 RUNTIME_FILES = ("main.py", "main_multi.py", "qqbot_main.py", "main_legacy.py", "qqbot_main_legacy.py",
                  "requirements.txt")

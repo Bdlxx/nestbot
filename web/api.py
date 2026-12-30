@@ -108,8 +108,18 @@ _LOGIN_ATTEMPTS_LAST_SWEEP = 0.0
 def _trusted_proxies() -> set:
     """反代地址白名单：只有直连对端在这些地址里才解析转发头。
 
-    默认只信任本机回环（nginx 与面板同机）；面板直接暴露公网时，
-    外部请求的 remote_addr 不在列表里 → 完全忽略 X-Forwarded-For。
+    配置方式（/etc/mybot-panel/config.json，或 NESTBOT_PANEL_CONFIG 指定路径）：
+        "trusted_proxies": ["127.0.0.1", "::1", "10.0.0.0/8"]
+    支持精确 IP 与 CIDR；默认只信任本机回环 ["127.0.0.1", "::1"]（nginx 与面板同机）。
+    面板直接暴露公网时，外部请求的 remote_addr 不在列表里 → 完全忽略
+    X-Forwarded-For / X-Real-IP 等转发头。
+
+    安全约束（N-1）：
+    - 只把**直连对端**（request.remote_addr）与 trusted_proxies 比对，转发头里的
+      代理地址不能自证可信；XFF / X-Real-IP 均需从右往左剥离可信跳并做 IP 格式校验。
+    - 反代场景下所有请求 remote_addr 都是 127.0.0.1，**必须保持 local_bypass=false**，
+      否则外部访客经 nginx 转发即可免密获得 master 会话；面板在检测到反代特征时
+      会拒绝开启 local_bypass（见 _local_bypass_risk）。
     """
     try:
         cfg = load_auth_config() or {}
@@ -145,28 +155,44 @@ def _ip_in_proxies(ip, proxies) -> bool:
     return False
 
 
+def _is_valid_ip(value) -> bool:
+    """严格 IP 格式校验（拒绝域名、端口、伪造文本等）。"""
+    import ipaddress
+    try:
+        ipaddress.ip_address(str(value or '').strip())
+        return True
+    except ValueError:
+        return False
+
+
+def _chain_client_ip(header_value, proxies):
+    """从右往左剥离可信跳，取第一个格式合法且不可信的 IP；没有则返回 None。"""
+    chain = [x.strip() for x in str(header_value or '').split(',') if x.strip()]
+    for part in reversed(chain):
+        if not _is_valid_ip(part):
+            continue
+        if not _ip_in_proxies(part, proxies):
+            return part
+    return None
+
+
 def _client_ip():
     """真实客户端 IP。
 
     安全约束（2026-12-30）：
     - **只有**直连对端（request.remote_addr）是可信反代时才看转发头；
-    - X-Forwarded-For 从右往左取第一个不可信地址（忽略客户端伪造的左侧项）；
+    - X-Forwarded-For / X-Real-IP 都从右往左剥离可信跳，取第一个合法且不可信的 IP
+      （忽略客户端伪造的左侧项与非法 IP 文本）；
     - 直连公网时伪造 X-Forwarded-For / X-Real-IP 完全无效。
     """
     peer = str(request.remote_addr or '').strip()
     proxies = _trusted_proxies()
-    if not _ip_in_proxies(peer, proxies):
+    if not _is_valid_ip(peer) or not _ip_in_proxies(peer, proxies):
         return peer or '127.0.0.1'
-    chain = [x.strip() for x in (request.headers.get('X-Forwarded-For') or '').split(',')
-             if x.strip()]
-    for part in reversed(chain):
-        if not _ip_in_proxies(part, proxies):
-            return part
-    xr = (request.headers.get('X-Real-IP') or '').strip()
-    if xr:
-        return xr
-    if chain:
-        return chain[0]
+    for header in ('X-Forwarded-For', 'X-Real-IP'):
+        found = _chain_client_ip(request.headers.get(header), proxies)
+        if found:
+            return found
     return peer or '127.0.0.1'
 
 
@@ -1653,10 +1679,59 @@ def _is_local_request():
     return _is_loopback_ip(request.remote_addr or '')
 
 
+# 反向代理转发头特征：出现任意一个即说明请求可能经过同机 nginx 等反代
+_PROXY_HEADERS = ('X-Forwarded-For', 'X-Forwarded-Proto', 'X-Forwarded-Host',
+                  'X-Forwarded-Port', 'X-Real-IP', 'Forwarded', 'X-Original-URL')
+
+# 面板设置接口对 trusted_proxies 的说明（N-1：文档化，别再让人手改代码）
+_TRUSTED_PROXIES_DOC = (
+    'trusted_proxies 写在面板鉴权配置文件（/etc/mybot-panel/config.json 或 '
+    'NESTBOT_PANEL_CONFIG 指向的文件）中，支持 IP / CIDR，默认仅 ["127.0.0.1", "::1"]；'
+    '只有直连对端在其中时才采信 X-Forwarded-For / X-Real-IP（从右往左剥离可信跳）。'
+    '同机反代时 remote_addr 恒为 127.0.0.1，必须保持 local_bypass=false，否则外部访客'
+    '可经反代免密获得 master 会话。'
+)
+
+
+def _request_via_proxy() -> bool:
+    """当前请求是否带有反代转发头（不信任来源，只作风险判定）。"""
+    try:
+        return any(request.headers.get(h) for h in _PROXY_HEADERS)
+    except Exception:
+        return False
+
+
+def _reverse_proxy_configured() -> bool:
+    """面板配置中是否存在反代特征。"""
+    try:
+        cfg = load_auth_config() or {}
+    except Exception:
+        return False
+    # 显式配置 trusted_proxies / allowed_origins / behind_reverse_proxy 均表示部署在反代后面
+    return bool(cfg.get('trusted_proxies') is not None
+                or cfg.get('allowed_origins')
+                or cfg.get('behind_reverse_proxy')
+                or cfg.get('reverse_proxy'))
+
+
+def _local_bypass_risk() -> str:
+    """返回 local_bypass 在当前部署下的风险说明；无反代风险时返回空串。"""
+    reasons = []
+    if _request_via_proxy():
+        reasons.append('请求携带反代转发头（X-Forwarded-For / X-Real-IP 等），'
+                       '同机反代下 remote_addr 恒为 127.0.0.1，开启「本机免密」会让外部访客'
+                       '免密获得 master 会话')
+    if _reverse_proxy_configured():
+        reasons.append('配置中存在反代特征（trusted_proxies / allowed_origins / '
+                       'behind_reverse_proxy），必须保持 local_bypass=false')
+    return '；'.join(reasons)
+
+
 def _local_bypass_on():
     try:
-        # 默认关闭：反代/正式部署下不要用「看起来像本机」的转发头换 master 会话
-        return bool(load_auth_config().get('local_bypass', False))
+        # 默认关闭；反代/转发头场景强制失效，不能用「看起来像本机」的 remote_addr 换 master 会话
+        cfg = load_auth_config() or {}
+        return bool(cfg.get('local_bypass', False)) and not _local_bypass_risk()
     except Exception:
         return False
 
@@ -1859,7 +1934,11 @@ def _panel_security_ctx():
         cfg = load_auth_config() or {}
     except Exception:
         cfg = {}
-    return {'local_bypass': bool(cfg.get('local_bypass', False)),
+    risk = _local_bypass_risk()
+    return {'local_bypass': _local_bypass_on(),
+            'local_bypass_risk': risk,
+            'trusted_proxies': sorted(_trusted_proxies()),
+            'trusted_proxies_doc': _TRUSTED_PROXIES_DOC,
             'password_is_default': bool(cfg.get('password_is_default')),
             'logins': _panel_log_tail('login', 25),
             'access': _panel_log_tail('access', 25),
@@ -1891,7 +1970,19 @@ def panel_security_api():
     cfg = load_auth_config() or {}
     changed = False
     if 'local_bypass' in data:
-        cfg['local_bypass'] = bool(data.get('local_bypass'))
+        want = bool(data.get('local_bypass'))
+        risk = _local_bypass_risk()
+        if want and risk:
+            # 反代场景拒绝开启；顺带把历史遗留的 true 强制关掉并告警
+            if cfg.get('local_bypass'):
+                cfg['local_bypass'] = False
+                _save_auth_config(cfg)
+            sc = _panel_security_ctx()
+            return jsonify({'ok': False, 'error': '检测到反向代理特征，禁止开启本机免密：' + risk,
+                            'local_bypass': False, 'local_bypass_risk': risk,
+                            'trusted_proxies': sc['trusted_proxies'],
+                            'trusted_proxies_doc': sc['trusted_proxies_doc']}), 400
+        cfg['local_bypass'] = want
         changed = True
     if data.get('keep_default') is True:
         cfg['password_is_default'] = False
@@ -1901,6 +1992,9 @@ def panel_security_api():
             return jsonify({'ok': False, 'error': '写入面板配置失败'}), 500
     sc = _panel_security_ctx()
     return jsonify({'ok': True, 'local_bypass': sc['local_bypass'],
+                    'local_bypass_risk': sc['local_bypass_risk'],
+                    'trusted_proxies': sc['trusted_proxies'],
+                    'trusted_proxies_doc': sc['trusted_proxies_doc'],
                     'password_is_default': sc['password_is_default']})
 
 

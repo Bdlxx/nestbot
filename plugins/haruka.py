@@ -62,11 +62,11 @@ from utils.timeutil import log_stamp as _tz_log_stamp
 # ============================================================================
 __plugin_name_cn__ = "B站推送"
 __plugin_name_en__ = "haruka"
-__plugin_version__ = "1.0.0"
+__plugin_version__ = "1.0.1"
 __plugin_desc__ = "B站 UP 主动态/开播/下播推送到群，支持关注管理、@全体、权限开关"
 __plugin_author__ = "NestBot（移植自 HarukaBot）"
-__supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
-__required_capabilities__ = []
+__supported_modes__ = ["napcat", "dual", "official"]
+__required_capabilities__ = ["markdown", "keyboard"]   # B站推送卡片/按钮仅官方可用，NapCat-only 降级纯文本
 
 
 # ============================================================================

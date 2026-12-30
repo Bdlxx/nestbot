@@ -13,11 +13,11 @@ from zoneinfo import ZoneInfo
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "词库插件"
 __plugin_name_en__ = "wordlib"
-__plugin_version__ = "1.0.0"
+__plugin_version__ = "1.0.1"
 __plugin_desc__ = "关键词匹配回复、签到好感度、自定义昵称、排行榜、赞我、转码"
 __plugin_author__ = "NestBot"
-__supported_modes__ = ["napcat", "dual", "official"]   # P1-13：面板插件详情展示
-__required_capabilities__ = []
+__supported_modes__ = ["napcat", "dual"]               # 官方单通道缺 like / member_list，未做能力降级
+__required_capabilities__ = ["member_list", "like"]    # 赞我 / 签到排行依赖
 
 
 # ============================================================================

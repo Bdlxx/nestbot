@@ -3,12 +3,21 @@
 use_default_settings: true
 
 server:
-  secret_key: "BhqpmMQHxzsDgBAnPV9kKf54YeRB4AcX"
+  # N-4：不在仓库中保存明文 secret_key。
+  # SearXNG 通过环境变量 SEARXNG_SECRET 覆盖 server.secret_key
+  # （见 https://docs.searxng.org/admin/settings/settings_server.html）。
+  # 启动方式（systemd Environment=SEARXNG_SECRET=... 或 docker --env-file）：
+  #   export SEARXNG_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+  #   export SEARXNG_SECRET="$SEARXNG_SECRET_KEY"
+  #   docker run -e SEARXNG_SECRET="$SEARXNG_SECRET" ... searxng/searxng
+  # 注意：未设置 SEARXNG_SECRET 时 SearXNG 会回落到官方默认占位密钥，务必在启动时注入随机值。
+  # secret_key: "<由 SEARXNG_SECRET 注入，不要写进文件>"
   image_proxy: true
 
-# wikipedia / wikidata / openstreetmap 等引擎要求 contact_url，填公开域名即可
 general:
-  contact_url: "https://bot.bdlxx.com"
+  # wikipedia / wikidata / openstreetmap 等引擎要求 contact_url；
+  # 不指向任何作者域名，按需填自己部署的公开 URL（本机私有实例可留空）。
+  # contact_url: ""
 
 search:
   # 打开 JSON 输出（默认只开 html，插件靠 format=json 取结果）

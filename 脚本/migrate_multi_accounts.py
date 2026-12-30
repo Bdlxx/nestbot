@@ -22,7 +22,7 @@ import shutil
 import time
 
 # 旧实例里的「共享代码副本」——不跟着账号走（共享根有一份）
-OLD_CODE_DIRS = {"app", "core", "db", "delivery", "nestbot", "nonebot_plugins", "ops",
+OLD_CODE_DIRS = {"app", "core", "db", "delivery", "ops",
                  "platforms", "searxng", "templates", "transports", "utils", "web"}
 OLD_CODE_FILES = {"main.py", "main_legacy.py", "qqbot_main.py", "qqbot_main_legacy.py",
                   "main_multi.py", "requirements.txt"}

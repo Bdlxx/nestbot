@@ -8,8 +8,8 @@
         finally:
             set_current_plugin(None)      # 只清插件名，没有 except
 
-于是单个插件抛异常会一路冒到外层兜底 `except`：**这条消息后面所有插件和内置 NoneBot
-都收不到**，一条坏消息就把整条链路吃掉。官方侧 `platforms/qq_official.py` 的 worker
+于是单个插件抛异常会一路冒到外层兜底 `except`：**这条消息后面所有插件
+都收不到**（后续注入点也不会被调用），一条坏消息就把整条链路吃掉。官方侧 `platforms/qq_official.py` 的 worker
 有 per-event try，但那是"整条链"级别，不是"每个插件"级别。
 
 这里只做两件**不改变语义**的事：

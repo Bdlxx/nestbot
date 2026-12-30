@@ -6,6 +6,7 @@ schema 路径与 DEFAULT_CONFIG 一致。
 """
 
 import copy
+import json
 import os
 import re
 import sys
@@ -802,8 +803,10 @@ class QQMusicLoginTest(unittest.TestCase):
             with open(os.path.join(d, "music_parser_config.json"), "w", encoding="utf-8") as f:
                 _json.dump({"settings": {"cookie_qq": "old", "enabled": True}, "commands": {}}, f)
         with mock.patch("utils.paths.home_dir", return_value=tmp.name), \
-                mock.patch.object(mp, "CONFIG_FILE", os.path.join(tmp.name, "cur.json")):
+                mock.patch.object(mp, "CONFIG_FILE", os.path.join(tmp.name, "cur.json")), \
+                mock.patch.object(mp, "_qqm_request_account_reload", return_value=True) as reload_mock:
             mp._qqm_save_cookie("uin=1; qqmusic_key=NEW")
+            reload_mock.assert_called_once()
         for qq in ("111", "222"):
             p = os.path.join(tmp.name, "accounts", qq, "data", "music_parser_config.json")
             with open(p, encoding="utf-8") as f:
@@ -811,6 +814,24 @@ class QQMusicLoginTest(unittest.TestCase):
             self.assertEqual("uin=1; qqmusic_key=NEW", d["settings"]["cookie_qq"])
             self.assertTrue(d["settings"]["enabled"], "写 cookie 不能丢其它设置")
         self.assertEqual("uin=1; qqmusic_key=NEW", mp._CONFIG["settings"]["cookie_qq"])
+
+    def test_cookie_reload_uses_accountctl_not_sigusr1(self):
+        import socket
+        class FakeSock:
+            def __init__(self, *a, **kw): pass
+            def settimeout(self, v): pass
+            def connect(self, addr): self.addr = addr
+            def sendall(self, data): self.sent = data
+            def close(self): pass
+        fake = FakeSock()
+        with mock.patch("utils.paths.home_dir", return_value=ROOT), \
+             mock.patch.object(mp, "get_config", return_value="740979632"), \
+             mock.patch.object(socket, "AF_UNIX", 1, create=True), \
+             mock.patch.object(socket, "socket", return_value=fake), \
+             mock.patch("os.kill") as kill:
+            mp._qqm_request_account_reload()
+        kill.assert_not_called()
+        self.assertEqual(json.loads(fake.sent.decode("utf-8")), {"cmd": "reload", "qq": "740979632"})
 
 
 if __name__ == "__main__":

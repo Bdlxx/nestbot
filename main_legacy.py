@@ -5,7 +5,7 @@
     cp main_legacy.py main.py   # 再重启实例
 
 它不依赖 `transports/`，所以即使 `transports/` 被删/改坏也能启动。
-新功能（面板登录、#状态、NoneBot 内置运行时）都在这里，行为与改造前一致。
+新功能（面板登录、#状态）都在这里，行为与改造前一致。
 """
 
 import importlib
@@ -167,39 +167,6 @@ for finder, name, ispkg in pkgutil.iter_modules(plugins.__path__):
         else:
             print(f"  ✓ {cn} v{ver}")
 
-# ====== 内置 NoneBot 运行时（阶段 2；config.json 的 NESTBOT_ENABLED 打开才生效）======
-# 不额外起进程、不让 NapCat 多连一条 WS：NoneBot 用 none 驱动跑在本进程自己的
-# asyncio 事件循环里，发送仍走 utils.api（见 nestbot/transport.py）。
-_nestbot = None
-
-
-def _init_nestbot():
-    """按配置装配内置 NoneBot；没装依赖 / 没开开关时保持 None，行为与改动前一致。"""
-    global _nestbot
-    try:
-        from nestbot.runtime import build_from_config
-    except Exception as e:
-        print(f"[NoneBot] nestbot 包不可用（{type(e).__name__}: {e}），跳过内置运行时")
-        return
-    try:
-        _nestbot = build_from_config(
-            _get_cfg, instance_root=os.path.dirname(os.path.abspath(__file__)))
-    except Exception as e:
-        import traceback
-        print(f"[NoneBot] 装配失败: {type(e).__name__}: {e}")
-        traceback.print_exc()
-        _nestbot = None
-        return
-    if _nestbot is None:
-        print("[NoneBot] 未启用（实例 config.json 里加 \"NESTBOT_ENABLED\": true 可开启）")
-        return
-    if _nestbot.start(timeout=60):
-        print(f"[NoneBot] 内置运行时就绪，已载入插件: {_nestbot.loaded_plugins or '（无）'}")
-    else:
-        _nestbot = None
-        print("[NoneBot] 启动失败，已跳过（老功能不受影响）")
-
-
 # ====== 配置热重载：Web 端保存后通过 SIGUSR1 通知各插件重新加载配置 ======
 import signal as _signal
 
@@ -315,10 +282,8 @@ def on_message(ws, message):
             except Exception as _e:
                 print(f"[状态] 处理失败: {_e}")
 
-        # ===== 消息处理管线（阶段 1/2）=====
-        # WS payload → 协议适配器转 NestEvent → 词库等老插件链 → 内置 NoneBot 注入
-        # 老插件先跑（字母序、首个返回 True 独占），未处理时才交给 NoneBot，
-        # 现在还没有冲突策略，所以这是最保守的先后关系（阶段 3 再细化）。
+        # ===== 消息处理管线 =====
+        # WS payload → 主程序内建指令 → 插件链（字母序、首个返回 True 独占）。
         handled = False
         for handler in plugin_handlers:
             pname = plugin_meta_by_handler.get(handler, '')
@@ -332,13 +297,6 @@ def on_message(ws, message):
                 if pname and event.get("post_type") == "message":
                     log('info', f'处理 <- 插件「{pname}」')
                 break
-
-        # NoneBot 内置运行时（NESTBOT_ENABLED 打开时才有值）
-        if not handled and _nestbot is not None:
-            try:
-                _nestbot.submit(event)
-            except Exception as e:
-                print(f"[NoneBot] 事件注入失败: {type(e).__name__}: {e}")
     except Exception as e:
         import traceback
         print(f"处理事件出错: {e}")
@@ -356,8 +314,6 @@ def on_open(ws):
     utils.ws.ws = ws  # 设置全局 WebSocket 对象
 
 if __name__ == "__main__":
-    _init_nestbot()
-
     ws = websocket.WebSocketApp(WS_URL,
                                 on_open=on_open,
                                 on_message=on_message,
@@ -371,5 +327,3 @@ if __name__ == "__main__":
             time.sleep(1)
     except KeyboardInterrupt:
         ws.close()
-        if _nestbot is not None:
-            _nestbot.stop()
