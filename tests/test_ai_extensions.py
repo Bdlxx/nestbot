@@ -69,7 +69,7 @@ class AiExtensionsTest(unittest.TestCase):
         self._ctx.__exit__(None, None, None)
 
     def test_version_bumped(self):
-        self.assertEqual(self.pp.__plugin_version__, "1.4.0")
+        self.assertEqual(self.pp.__plugin_version__, "1.4.1")
 
     def test_web_search_help_mentions_self_hosted(self):
         item = self.pp.__config_schema__["web_search_enabled"]
@@ -81,6 +81,59 @@ class AiExtensionsTest(unittest.TestCase):
         self.assertIn("不使用模型厂商", help_text)
         self.assertIn("web_search_cache_sec", self.pp.__config_schema__)
         self.assertIn("web_search_max_results", self.pp.__config_schema__)
+
+    def test_is_at_me_accepts_official_and_napcat_ids(self):
+        orig = self.pp.get_config
+        self.pp.get_config = lambda k, d=None: (
+            "9990002" if k == "BOT_QQ" else
+            "4016403846" if k == "QQ_AUTOBIND_SELF_QQ" else d)
+        try:
+            # NapCat 事件里 @ 官方群内 QQ（4016403846）：以前漏判，现在应命中
+            nap = {"self_id": "9990002", "message": [
+                {"type": "at", "data": {"qq": "4016403846"}},
+                {"type": "text", "data": {"text": "今天天气怎么样"}}]}
+            self.assertTrue(self.pp.is_at_me(nap))
+            # @ NapCat 自己
+            nap2 = {"self_id": "9990002", "message": [
+                {"type": "at", "data": {"qq": "9990002"}}]}
+            self.assertTrue(self.pp.is_at_me(nap2))
+            # 官方事件里 @ 官方 bot_id
+            off = {"self_id": "6198073197416826962", "message": [
+                {"type": "at", "data": {"qq": "6198073197416826962"}}]}
+            self.assertTrue(self.pp.is_at_me(off))
+            # @ 别人不算
+            other = {"self_id": "9990002", "message": [
+                {"type": "at", "data": {"qq": "12345678"}}]}
+            self.assertFalse(self.pp.is_at_me(other))
+        finally:
+            self.pp.get_config = orig
+
+    def test_handle_triggers_on_official_bot_at(self):
+        orig_cfg = self.pp.get_config
+        orig_pt = self.pp._pt_enabled
+        orig_enq = self.pp._enqueue_session_item
+        captured = []
+        self.pp.get_config = lambda k, d=None: (
+            "9990002" if k == "BOT_QQ" else
+            "4016403846" if k == "QQ_AUTOBIND_SELF_QQ" else d)
+        self.pp._pt_enabled = lambda *a, **kw: True
+        self.pp._enqueue_session_item = lambda key, item: captured.append(item)
+        try:
+            ev = {
+                "post_type": "message", "message_type": "group", "group_id": "977972314",
+                "user_id": "2840771765", "self_id": "9990002",
+                "sender": {"user_id": "2840771765", "nickname": "Α"},
+                "message": [{"type": "at", "data": {"qq": "4016403846"}},
+                            {"type": "text", "data": {"text": " 今天天气怎么样"}}],
+            }
+            handled = self.pp.handle(ev)
+        finally:
+            self.pp.get_config = orig_cfg
+            self.pp._pt_enabled = orig_pt
+            self.pp._enqueue_session_item = orig_enq
+        self.assertTrue(handled)
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0][6], "at")
 
     def test_search_service_cache_dedup_and_truncation(self):
         gets = []
