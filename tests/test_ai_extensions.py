@@ -69,7 +69,7 @@ class AiExtensionsTest(unittest.TestCase):
         self._ctx.__exit__(None, None, None)
 
     def test_version_bumped(self):
-        self.assertEqual(self.pp.__plugin_version__, "1.7.6")
+        self.assertEqual(self.pp.__plugin_version__, "1.7.7")
 
     def test_web_search_help_mentions_self_hosted(self):
         item = self.pp.__config_schema__["web_search_enabled"]
@@ -83,8 +83,8 @@ class AiExtensionsTest(unittest.TestCase):
         self.assertIn("web_search_max_results", self.pp.__config_schema__)
 
     def test_is_at_me_accepts_official_and_napcat_ids(self):
-        orig = self.pp.get_config
-        self.pp.get_config = lambda k, d=None: (
+        orig = self.pp._events_mod.get_config
+        self.pp._events_mod.get_config = lambda k, d=None: (
             "9990002" if k == "BOT_QQ" else
             "4016403846" if k == "QQ_AUTOBIND_SELF_QQ" else d)
         try:
@@ -106,16 +106,19 @@ class AiExtensionsTest(unittest.TestCase):
                 {"type": "at", "data": {"qq": "12345678"}}]}
             self.assertFalse(self.pp.is_at_me(other))
         finally:
-            self.pp.get_config = orig
+            self.pp._events_mod.get_config = orig
 
     def test_handle_triggers_on_official_bot_at(self):
         orig_cfg = self.pp.get_config
+        orig_ev_cfg = self.pp._events_mod.get_config
         orig_pt = self.pp._pt_enabled
         orig_enq = self.pp._enqueue_session_item
         captured = []
-        self.pp.get_config = lambda k, d=None: (
+        fake_cfg = lambda k, d=None: (
             "9990002" if k == "BOT_QQ" else
             "4016403846" if k == "QQ_AUTOBIND_SELF_QQ" else d)
+        self.pp.get_config = fake_cfg
+        self.pp._events_mod.get_config = fake_cfg
         self.pp._pt_enabled = lambda *a, **kw: True
         self.pp._enqueue_session_item = lambda key, item: captured.append(item)
         try:
@@ -129,6 +132,7 @@ class AiExtensionsTest(unittest.TestCase):
             handled = self.pp.handle(ev)
         finally:
             self.pp.get_config = orig_cfg
+            self.pp._events_mod.get_config = orig_ev_cfg
             self.pp._pt_enabled = orig_pt
             self.pp._enqueue_session_item = orig_enq
         self.assertTrue(handled)

@@ -32,7 +32,10 @@ PLUGIN_FILES = ("pseudo_persona.py", "music_parser.py", "jm_downloader.py",
                 "pseudo_persona_core/__init__.py", "pseudo_persona_core/state.py",
                 "pseudo_persona_core/prompts.py", "pseudo_persona_core/search.py",
                 "pseudo_persona_core/models.py", "pseudo_persona_core/config.py",
-                "pseudo_persona_core/memory.py", "pseudo_persona_core/media.py")
+                "pseudo_persona_core/memory.py", "pseudo_persona_core/media.py",
+                "pseudo_persona_core/notify.py", "pseudo_persona_core/events.py",
+                "pseudo_persona_core/favor.py", "pseudo_persona_core/session.py",
+                "pseudo_persona_core/policy.py", "pseudo_persona_core/commands.py")
 _SHA_RE = re.compile(r"-?([0-9a-f]{40})$")
 
 

@@ -73,21 +73,21 @@ class AiPseudoModeTest(unittest.TestCase):
 
     def test_reply_is_from_bot_accepts_official_qq(self):
         seen = {}
-        orig = self.pp._reply_is_from_bot
-        orig_cfg = self.pp.get_config
-        self.pp.get_config = lambda k, d=None: (
+        orig = self.pp._events_mod._reply_is_from_bot
+        orig_cfg = self.pp._events_mod.get_config
+        self.pp._events_mod.get_config = lambda k, d=None: (
             "9990003" if k == "BOT_QQ" else
             "4016403846" if k == "QQ_AUTOBIND_SELF_QQ" else d)
         try:
             ev = self._ev("在吗", reply_id="111")
-            with mock.patch.object(self.pp, "_reply_is_from_bot") as fake:
+            with mock.patch.object(self.pp._events_mod, "_reply_is_from_bot") as fake:
                 fake.return_value = True
                 self.assertTrue(self.pp._is_reply_to_me(ev))
                 own = fake.call_args[0][1]
                 self.assertIn("9990003", own)
                 self.assertIn("4016403846", own)
             # 后台核验函数也按自家集合比较（同步执行 target 验证结果）
-            with mock.patch.object(self.pp, "http_get", return_value={
+            with mock.patch.object(self.pp._events_mod, "http_get", return_value={
                     "status": "ok", "data": {"sender": {"user_id": "4016403846"}}}):
                 self.pp._STATE._reply_owner_cache.clear()
                 self.pp._STATE._reply_owner_pending.clear()
@@ -97,8 +97,8 @@ class AiPseudoModeTest(unittest.TestCase):
                     self.assertFalse(self.pp._reply_is_from_bot("222", {"9990003", "4016403846"}))
                     self.assertTrue(self.pp._STATE._reply_owner_cache["222"])
         finally:
-            self.pp.get_config = orig_cfg
-            self.pp._reply_is_from_bot = orig
+            self.pp._events_mod.get_config = orig_cfg
+            self.pp._events_mod._reply_is_from_bot = orig
 
     def test_reply_to_other_is_not_recorded(self):
         orig_pt, orig_hist, orig_bump = self.pp._pt_enabled, self.pp.add_to_history, self.pp._bump_acc
@@ -214,7 +214,7 @@ class AiPseudoModeTest(unittest.TestCase):
         self.pp._STATE.CONFIG["free_n"] = 0
         self.pp._STATE.CONFIG["step"] = 0.3
         w = 1.0
-        with mock.patch.object(self.pp, "is_master", return_value=True):
+        with mock.patch.object(self.pp._events_mod, "is_master", return_value=True):
             for _ in range(5):
                 w, n = self.pp._note_trigger(ev, "2840771765")
             self.assertLess(w, 1.0)
@@ -237,19 +237,19 @@ class AiPseudoModeTest(unittest.TestCase):
         gid = str(ev["group_id"])
         self.pp._STATE.CONFIG["chat_mode"] = "normal"
         self.pp._STATE.CONFIG["group_chat_modes"] = {gid: "pseudo"}
-        with mock.patch.object(self.pp, "_pt_enabled", return_value=False):
+        with mock.patch.object(self.pp._commands_mod, "_pt_enabled", return_value=False):
             self.assertEqual(self.pp._chat_mode_for(ev), "normal")
-        with mock.patch.object(self.pp, "_pt_enabled", return_value=True):
+        with mock.patch.object(self.pp._commands_mod, "_pt_enabled", return_value=True):
             self.assertEqual(self.pp._chat_mode_for(ev), "pseudo")
-        orig_pt, orig_send = self.pp._pt_set, self.pp.send_message
-        self.pp._pt_set = lambda *a: None
-        self.pp.send_message = lambda *a, **kw: None
+        orig_pt, orig_send = self.pp._commands_mod._pt_set, self.pp._commands_mod.send_message
+        self.pp._commands_mod._pt_set = lambda *a: None
+        self.pp._commands_mod.send_message = lambda *a, **kw: None
         try:
-            with mock.patch.object(self.pp, "is_group_admin", return_value=True), \
-                 mock.patch.object(self.pp, "_pt_enabled", return_value=True):
+            with mock.patch.object(self.pp._events_mod, "is_group_admin", return_value=True), \
+                 mock.patch.object(self.pp._commands_mod, "_pt_enabled", return_value=True):
                 self.pp._cmd_disable(ev, "关闭AI对话", "关闭AI对话")
         finally:
-            self.pp._pt_set, self.pp.send_message = orig_pt, orig_send
+            self.pp._commands_mod._pt_set, self.pp._commands_mod.send_message = orig_pt, orig_send
         self.assertEqual(self.pp._STATE.CONFIG["group_chat_modes"].get(gid), "normal")
 
 
