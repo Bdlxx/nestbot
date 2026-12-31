@@ -69,7 +69,7 @@ class AiExtensionsTest(unittest.TestCase):
         self._ctx.__exit__(None, None, None)
 
     def test_version_bumped(self):
-        self.assertEqual(self.pp.__plugin_version__, "1.7.1")
+        self.assertEqual(self.pp.__plugin_version__, "1.7.2")
 
     def test_web_search_help_mentions_self_hosted(self):
         item = self.pp.__config_schema__["web_search_enabled"]
