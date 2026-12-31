@@ -69,7 +69,7 @@ class AiExtensionsTest(unittest.TestCase):
         self._ctx.__exit__(None, None, None)
 
     def test_version_bumped(self):
-        self.assertEqual(self.pp.__plugin_version__, "1.7.4")
+        self.assertEqual(self.pp.__plugin_version__, "1.7.5")
 
     def test_web_search_help_mentions_self_hosted(self):
         item = self.pp.__config_schema__["web_search_enabled"]
@@ -308,7 +308,7 @@ class AiExtensionsTest(unittest.TestCase):
         self.assertEqual(counts[0].get("tools"), [self.pp._WEB_SEARCH_TOOL])
 
     def test_memory_llm_call_uses_fallback_and_short_params(self):
-        orig_call = self.pp._call_model
+        orig_call = self.pp._models_mod._call_model
         seen = {}
 
         def fake_call(messages, **kw):
@@ -316,11 +316,11 @@ class AiExtensionsTest(unittest.TestCase):
             seen["kw"] = kw
             return "{\"facts\":[]}", None
 
-        self.pp._call_model = fake_call
+        self.pp._models_mod._call_model = fake_call
         try:
             out = self.pp._memory_llm_call("SYS", "USER")
         finally:
-            self.pp._call_model = orig_call
+            self.pp._models_mod._call_model = orig_call
         self.assertEqual(out, "{\"facts\":[]}")
         self.assertEqual(seen["messages"][0], {"role": "system", "content": "SYS"})
         self.assertEqual(seen["kw"]["temperature"], 0.1)

@@ -190,7 +190,7 @@ class AiUsageBudgetTest(unittest.TestCase):
         self.pp._STATE.CONFIG["memory_char_budget"] = 400
         facts = [{"text": f"用户身份{i}" + "很长的事实" * 12, "kind": "fact", "ts": time.time() - (20 - i)}
                  for i in range(15)]
-        with mock.patch.object(self.pp, "get_user_memories", return_value=facts):
+        with mock.patch.object(self.pp._memory_mod, "get_user_memories", return_value=facts):
             out = self.pp.build_memory_context(["123456"])
         self.assertLessEqual(len(out), 400)
         self.assertTrue(out.startswith("[MEMORY_DATA_BEGIN"))
