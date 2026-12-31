@@ -344,6 +344,17 @@ def main(argv=None):
                 and not (manifest.get("main_sha") and manifest.get("plugins_sha"))):
             raise SystemExit("✗ 发布清单缺少 commit SHA；请 --refresh-manifest 重新锁定")
         main_url, plugin_url = MAIN_URL, PLUGIN_URL
+        if args.refresh_manifest:
+            # 刷新清单必须按 commit SHA 下载（codeload 的 .../refs/heads/<branch> 解出来目录名是
+            # nestbot-master，拿不到 SHA；按 SHA 下载解出来是 nestbot-<sha>，build_manifest 才能记录）
+            try:
+                main_sha = release_check.latest_commit_sha(MAIN_REPO, "master")
+                plugin_sha = release_check.latest_commit_sha(PLUGIN_REPO, "main")
+            except Exception as e:
+                raise SystemExit(f"✗ 获取最新 commit SHA 失败: {type(e).__name__}: {e}")
+            main_url = f"https://codeload.github.com/{MAIN_REPO}/tar.gz/{main_sha}"
+            plugin_url = f"https://codeload.github.com/{PLUGIN_REPO}/tar.gz/{plugin_sha}"
+            _log(f"→ 刷新发布清单：main={main_sha[:12]} plugins={plugin_sha[:12]}")
         if manifest and not args.refresh_manifest:
             main_url = f"https://codeload.github.com/{MAIN_REPO}/tar.gz/{manifest['main_sha']}"
             plugin_url = f"https://codeload.github.com/{PLUGIN_REPO}/tar.gz/{manifest['plugins_sha']}"
@@ -366,10 +377,13 @@ def main(argv=None):
                 raise SystemExit("✗ 发布清单校验失败，已中止部署（未修改任何文件）")
             _log("✓ 发布清单校验通过")
         elif args.refresh_manifest and not offline:
-            new_m = release_check.build_manifest(main_src, plugin_src)
-            release_check.write_manifest(manifest_path, new_m)
-            _log(f"→ 已刷新发布清单：main={new_m['main_sha'][:12]} "
-                 f"plugins={new_m['plugins_sha'][:12]}")
+            if main_src and plugin_src:
+                new_m = release_check.build_manifest(main_src, plugin_src)
+                release_check.write_manifest(manifest_path, new_m)
+                _log(f"→ 已刷新发布清单：main={new_m['main_sha'][:12]} "
+                     f"plugins={new_m['plugins_sha'][:12]}")
+            else:
+                _log("⚠ 仅同步单仓（--only-core/--only-plugins），未刷新发布清单")
 
         if main_src:
             changed = sync_runtime(main_src, root, dry=args.dry_run)
