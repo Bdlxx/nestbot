@@ -35,3 +35,27 @@ def plugin_dir():
     if acct is not None:
         return os.path.join(home_dir(), "plugins")
     return os.path.join(instance_dir(), "plugins")
+
+
+def napcat_cache_host():
+    """解析 NapCat 宿主机缓存目录（P2-14：不再按作者 QQ 硬编码分支）。
+
+    优先级：显式 `NAPCAT_CACHE_HOST` → 按当前账号 QQ 探测 `<root>/accounts/<QQ>/napcat/cache/images`
+    与旧布局 `<root>/<QQ>/napcat/cache/images` → `~/napcat/cache/images`。
+    Windows 直接走 `~/napcat/cache/images`，绝不把 `/root/...` 当本盘根目录。
+    """
+    from utils.config import get_config
+    explicit = str(get_config("NAPCAT_CACHE_HOST", "") or "").strip()
+    if explicit:
+        return explicit
+    fallback = os.path.join(os.path.expanduser("~"), "napcat", "cache", "images")
+    if os.name == "nt":
+        return fallback
+    root = home_dir()
+    qq = str(get_config("BOT_QQ", "") or "").strip()
+    if qq:
+        for base in (os.path.join(root, "accounts", qq), os.path.join(root, qq)):
+            cand = os.path.join(base, "napcat", "cache", "images")
+            if os.path.isdir(cand):
+                return cand
+    return fallback

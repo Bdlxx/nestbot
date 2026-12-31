@@ -30,8 +30,12 @@ import tempfile
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import release_check  # noqa: E402
 MAIN_URL = "https://codeload.github.com/Bdlxx/nestbot/tar.gz/refs/heads/master"
 PLUGIN_URL = "https://codeload.github.com/Bdlxx/nestbot-Plugins/tar.gz/refs/heads/main"
+MAIN_REPO = "Bdlxx/nestbot"
+PLUGIN_REPO = "Bdlxx/nestbot-Plugins"
 
 # 主仓里属于「运行代码」的目录 / 文件（tests docs dev 等开发信息不在内）
 RUNTIME_DIRS = ("app", "assets", "core", "db", "delivery", "ops",
@@ -305,19 +309,55 @@ def main(argv=None):
     ap.add_argument("--only-plugins", action="store_true", help="只更新插件")
     ap.add_argument("--main-source", help="用本地主仓目录代替 GitHub（测试用）")
     ap.add_argument("--plugin-source", help="用本地插件仓目录代替 GitHub（测试用）")
+    ap.add_argument("--manifest", help="发布校验清单路径（默认 <root>/data/release-manifest.json）")
+    ap.add_argument("--refresh-manifest", action="store_true",
+                    help="拉最新分支并重新锁定清单（显式升级发布版本）")
+    ap.add_argument("--allow-unpinned", action="store_true",
+                    help="跳过发布清单校验（仅救急，不推荐）")
     ap.add_argument("--root", default=ROOT, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
     root = os.path.abspath(args.root)
+    manifest_path = args.manifest or os.path.join(root, "data", "release-manifest.json")
+    offline = bool(args.main_source or args.plugin_source)
+    manifest = None
+    if not offline:
+        if os.path.isfile(manifest_path):
+            manifest = release_check.load_manifest(manifest_path)
+        if not manifest and not args.refresh_manifest and not args.allow_unpinned:
+            raise SystemExit("✗ 缺少发布校验清单，拒绝滚动部署；"
+                             "请先 `python3 脚本/release_check.py pin --out <manifest>` "
+                             "或使用 --refresh-manifest / --allow-unpinned")
+        if (manifest and not args.refresh_manifest and not args.allow_unpinned
+                and not (manifest.get("main_sha") and manifest.get("plugins_sha"))):
+            raise SystemExit("✗ 发布清单缺少 commit SHA；请 --refresh-manifest 重新锁定")
+        main_url, plugin_url = MAIN_URL, PLUGIN_URL
+        if manifest and not args.refresh_manifest:
+            main_url = f"https://codeload.github.com/{MAIN_REPO}/tar.gz/{manifest['main_sha']}"
+            plugin_url = f"https://codeload.github.com/{PLUGIN_REPO}/tar.gz/{manifest['plugins_sha']}"
+            _log(f"→ 按发布清单锁定版本：main={manifest['main_sha'][:12]} "
+                 f"plugins={manifest['plugins_sha'][:12]}")
     with tempfile.TemporaryDirectory(prefix="nestbot-updater-") as tmp:
         main_src = None
         plugin_src = None
         if not args.only_plugins:
             _log("→ 获取主仓…")
-            main_src = fetch_repo(MAIN_URL, tmp, "main", args.main_source)
+            main_src = fetch_repo(main_url if not offline else MAIN_URL, tmp, "main", args.main_source)
         if not args.only_core:
             _log("→ 获取插件仓…")
-            plugin_src = fetch_repo(PLUGIN_URL, tmp, "plugins", args.plugin_source)
+            plugin_src = fetch_repo(plugin_url if not offline else PLUGIN_URL, tmp, "plugins", args.plugin_source)
+        if manifest and not args.refresh_manifest and not args.allow_unpinned:
+            problems = release_check.verify_manifest(manifest, main_src, plugin_src)
+            if problems:
+                for p in problems:
+                    _log("✗ " + p)
+                raise SystemExit("✗ 发布清单校验失败，已中止部署（未修改任何文件）")
+            _log("✓ 发布清单校验通过")
+        elif args.refresh_manifest and not offline:
+            new_m = release_check.build_manifest(main_src, plugin_src)
+            release_check.write_manifest(manifest_path, new_m)
+            _log(f"→ 已刷新发布清单：main={new_m['main_sha'][:12]} "
+                 f"plugins={new_m['plugins_sha'][:12]}")
 
         if main_src:
             changed = sync_runtime(main_src, root, dry=args.dry_run)
