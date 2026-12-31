@@ -69,7 +69,7 @@ class AiExtensionsTest(unittest.TestCase):
         self._ctx.__exit__(None, None, None)
 
     def test_version_bumped(self):
-        self.assertEqual(self.pp.__plugin_version__, "1.7.3")
+        self.assertEqual(self.pp.__plugin_version__, "1.7.4")
 
     def test_web_search_help_mentions_self_hosted(self):
         item = self.pp.__config_schema__["web_search_enabled"]
@@ -188,7 +188,7 @@ class AiExtensionsTest(unittest.TestCase):
 
     def test_prefetch_search_reply_injects_block(self):
         seen = {}
-        orig_plain = self.pp._plain_reply
+        orig_plain = self.pp._models_mod._plain_reply
         orig_get = self.pp.requests.get
 
         def fake_plain(mc, key, msgs, attempt, proto, **kw):
@@ -200,14 +200,14 @@ class AiExtensionsTest(unittest.TestCase):
             return FakeResp(200, {"results": [
                 {"title": "今日要闻", "url": "https://daily.example", "content": "摘要"}]})
 
-        self.pp._plain_reply = fake_plain
+        self.pp._models_mod._plain_reply = fake_plain
         self.pp.requests.get = fake_get
         try:
             text, err = self.pp._search._prefetch_search_reply(
                 {"protocol": "gemini", "model": "gemini-2.5-flash"}, "k",
                 [{"role": "user", "content": "今天有什么新闻？"}], "G")
         finally:
-            self.pp._plain_reply = orig_plain
+            self.pp._models_mod._plain_reply = orig_plain
             self.pp.requests.get = orig_get
         self.assertEqual(text, "预取结果回答")
         self.assertIsNone(err)
@@ -246,8 +246,8 @@ class AiExtensionsTest(unittest.TestCase):
         self.assertIn("web_search", {s["function"]["name"] for s in self.pp._TOOLS.schemas()})
 
     def test_call_model_fallback_without_health_side_effects(self):
-        orig_targets = self.pp._targets
-        orig_plain = self.pp._plain_reply
+        orig_targets = self.pp._models_mod._targets
+        orig_plain = self.pp._models_mod._plain_reply
         orig_cooldown = dict(self.pp._STATE._MODEL_COOLDOWN)
         orig_active = self.pp._STATE._active_model
         attempts = []
@@ -258,19 +258,19 @@ class AiExtensionsTest(unittest.TestCase):
                 return None, "甲 失效"
             return "乙的答案", None
 
-        self.pp._targets = lambda need_vision=False: [
+        self.pp._models_mod._targets = lambda need_vision=False: [
             ("甲", {"id": "a", "key": "k1", "protocol": "openai"}),
             ("乙", {"id": "b", "key": "k2", "protocol": "openai"}),
         ]
-        self.pp._plain_reply = fake_plain
+        self.pp._models_mod._plain_reply = fake_plain
         try:
             text, err = self.pp._call_model(
                 [{"role": "user", "content": "hi"}],
                 temperature=0.1, max_tokens=300, timeout=7,
                 record_health=False, max_targets=2)
         finally:
-            self.pp._targets = orig_targets
-            self.pp._plain_reply = orig_plain
+            self.pp._models_mod._targets = orig_targets
+            self.pp._models_mod._plain_reply = orig_plain
             self.pp._STATE._MODEL_COOLDOWN = orig_cooldown
             self.pp._STATE._active_model = orig_active
         self.assertEqual(text, "乙的答案")
@@ -279,8 +279,8 @@ class AiExtensionsTest(unittest.TestCase):
         self.assertEqual(attempts[0][1], {"temperature": 0.1, "max_tokens": 300, "timeout": 7})
 
     def test_call_model_tools_schema_list(self):
-        orig_targets = self.pp._targets
-        orig_post = self.pp._post_model
+        orig_targets = self.pp._models_mod._targets
+        orig_post = self.pp._models_mod._post_model
         counts = []
 
         def fake_post(mc, key, msgs, attempt, proto, extra=None, **kw):
@@ -291,17 +291,17 @@ class AiExtensionsTest(unittest.TestCase):
                                              "arguments": '{"queries":["x"]}'}}])}]})
             return FakeResp(200, {"choices": [{"message": _msg("完成")}]})
 
-        self.pp._targets = lambda need_vision=False: [
+        self.pp._models_mod._targets = lambda need_vision=False: [
             ("甲", {"id": "a", "key": "k1", "protocol": "openai"})]
-        self.pp._post_model = fake_post
+        self.pp._models_mod._post_model = fake_post
         orig_searx = self.pp._search._searxng_search
         self.pp._search._searxng_search = lambda q: "RESULT"
         try:
             text, err = self.pp._call_model(
                 [{"role": "user", "content": "新闻"}], tools=True)
         finally:
-            self.pp._targets = orig_targets
-            self.pp._post_model = orig_post
+            self.pp._models_mod._targets = orig_targets
+            self.pp._models_mod._post_model = orig_post
             self.pp._search._searxng_search = orig_searx
         self.assertEqual(text, "完成")
         self.assertIsNone(err)

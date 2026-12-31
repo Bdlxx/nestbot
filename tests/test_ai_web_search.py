@@ -114,20 +114,20 @@ class AiWebSearchTest(unittest.TestCase):
         self.assertIn("搜索失败", self.pp._search._searxng_search([]))
 
     def test_search_reply_tool_loop_ok(self):
-        orig = self.pp._post_model
+        orig = self.pp._models_mod._post_model
         seen = {}
 
         def fake_post(mc, key, msgs, attempt, proto, extra=None, **kw):
             seen["extra"] = extra
             return FakeResp(200, {"choices": [{"message": _msg("自建答案")}]})
 
-        self.pp._post_model = fake_post
+        self.pp._models_mod._post_model = fake_post
         try:
             text, err = self.pp._search_reply(
                 {"provider": "deepseek", "protocol": "openai"}, "k",
                 [{"role": "user", "content": "x"}], "m")
         finally:
-            self.pp._post_model = orig
+            self.pp._models_mod._post_model = orig
         self.assertEqual(text, "自建答案")
         self.assertIsNone(err)
         # 即使 provider=deepseek 也不发送任何厂商服务端搜索工具
@@ -136,7 +136,7 @@ class AiWebSearchTest(unittest.TestCase):
     def test_search_reply_400_degrades_to_prefetch(self):
         # 工具循环 400 → 降级为预取自建搜索并注入上下文
         calls = []
-        orig_post = self.pp._post_model
+        orig_post = self.pp._models_mod._post_model
         orig_get = self.pp.requests.get
         self.pp._STATE._SEARCH_CACHE.clear()
 
@@ -150,14 +150,14 @@ class AiWebSearchTest(unittest.TestCase):
             return FakeResp(200, {"results": [
                 {"title": "最新消息", "url": "https://news.example", "content": "内容"}]})
 
-        self.pp._post_model = fake_post
+        self.pp._models_mod._post_model = fake_post
         self.pp.requests.get = fake_get
         try:
             text, err = self.pp._search_reply(
                 {"provider": "", "protocol": "openai"}, "k",
                 [{"role": "user", "content": "今天有什么新闻？"}], "m")
         finally:
-            self.pp._post_model = orig_post
+            self.pp._models_mod._post_model = orig_post
             self.pp.requests.get = orig_get
         self.assertEqual(text, "预取答案")
         self.assertIsNone(err)
@@ -165,7 +165,7 @@ class AiWebSearchTest(unittest.TestCase):
         self.assertIn("最新消息", calls[1][1][-1]["content"])
 
     def test_search_reply_tool_loop_with_execution(self):
-        orig_post = self.pp._post_model
+        orig_post = self.pp._models_mod._post_model
         orig_searx = self.pp._search._searxng_search
         executed = []
 
@@ -178,14 +178,14 @@ class AiWebSearchTest(unittest.TestCase):
                 return FakeResp(200, {"choices": [{"message": _msg("最终")}]})
             return FakeResp(200, {"choices": [{"message": _msg("plain")}]})
 
-        self.pp._post_model = fake_post
+        self.pp._models_mod._post_model = fake_post
         self.pp._search._searxng_search = lambda q: executed.append(q) or "R"
         try:
             text, err = self.pp._search_reply(
                 {"provider": "", "protocol": "openai"}, "k",
                 [{"role": "user", "content": "x"}], "m")
         finally:
-            self.pp._post_model = orig_post
+            self.pp._models_mod._post_model = orig_post
             self.pp._search._searxng_search = orig_searx
         self.assertEqual(text, "最终")
         self.assertIsNone(err)

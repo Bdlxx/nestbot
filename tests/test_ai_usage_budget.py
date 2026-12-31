@@ -124,28 +124,53 @@ class AiUsageBudgetTest(unittest.TestCase):
             seen.append(mc["id"])
             return Resp()
 
-        with mock.patch.object(self.pp, "_targets", return_value=[("主模型", m_main), ("便宜模型", m_cheap)]), \
-             mock.patch.object(self.pp, "_post_model", side_effect=fake_post):
+        with mock.patch.object(self.pp._models_mod, "_targets", return_value=[("主模型", m_main), ("便宜模型", m_cheap)]), \
+             mock.patch.object(self.pp._models_mod, "_post_model", side_effect=fake_post):
             self.pp.call_ai("hi", [], [], trigger="random")
             self.pp.call_ai("hi", [], [], trigger="at")
         self.assertEqual(seen, ["m1", "m2"])
 
     def test_memory_extraction_not_counted_in_usage(self):
-        orig_post = self.pp._post_model
-
         class Resp:
             status_code = 200
+            text = ""
+
             def json(self):
                 return {"choices": [{"message": {"content": "ok"}}]}
 
         tok = self.pp._CURRENT_TRIGGER.set("memory")
         try:
-            with mock.patch.object(self.pp, "_post_model", return_value=Resp()):
-                self.pp._post_model({"id": "m1", "model": "x", "url": "https://x"}, "k",
-                                    [{"role": "user", "content": "hi"}], "m1", "openai")
+            with mock.patch.object(self.pp._models_mod.requests, "post", return_value=Resp()):
+                self.pp._models_mod._post_model(
+                    {"id": "m1", "model": "x", "url": "https://x"}, "k",
+                    [{"role": "user", "content": "hi"}], "m1", "openai")
         finally:
             self.pp._CURRENT_TRIGGER.reset(tok)
         self.assertFalse(os.path.isfile(self.pp._USAGE_FILE))
+
+    def test_non_memory_call_writes_usage(self):
+        """对照：普通对话触发调用真实 _post_model 时会写一条 ai_usage.jsonl。"""
+        class Resp:
+            status_code = 200
+            text = ""
+
+            def json(self):
+                return {"choices": [{"message": {"content": "你好"}}]}
+
+        tok = self.pp._CURRENT_TRIGGER.set("at")
+        try:
+            with mock.patch.object(self.pp._models_mod.requests, "post", return_value=Resp()):
+                self.pp._models_mod._post_model(
+                    {"id": "m1", "model": "x", "url": "https://x"}, "k",
+                    [{"role": "user", "content": "hi"}], "m1", "openai")
+        finally:
+            self.pp._CURRENT_TRIGGER.reset(tok)
+        self.assertTrue(os.path.isfile(self.pp._USAGE_FILE))
+        with open(self.pp._USAGE_FILE, encoding="utf-8") as f:
+            lines = [json.loads(x) for x in f if x.strip()]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["model"], "m1")
+        self.assertEqual(lines[0]["trigger"], "at")
 
     def test_context_char_budget_trims_oldest(self):
         ev = self._ev()
