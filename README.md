@@ -1,6 +1,6 @@
 # NestBot
 
-📦 基于 OneBot v11 的**可扩展 QQ 机器人框架**，预装 WordLib 词库插件 | [v1.1.1 发布说明](https://github.com/Bdlxx/nestbot/releases/tag/v1.1.1)
+📦 基于 OneBot v11 的**可扩展 QQ 机器人框架**，预装 WordLib 词库插件 | [v1.1.2 发布说明](https://github.com/Bdlxx/nestbot/releases/tag/v1.1.2)
 
 > **仓库改名（阶段 0）**：对外显示名 **NestBot**；两个仓库已改名为
 > `Bdlxx/nestbot`（主仓）与 `Bdlxx/nestbot-Plugins`（插件仓），旧链接由 GitHub 自动重定向。
