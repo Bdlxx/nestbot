@@ -38,11 +38,11 @@ class AiPluginStabilityTest(unittest.TestCase):
         from utils.account import use_account
         self._ctx = use_account(self.acct)
         self._ctx.__enter__()
-        self.pp.message_history.clear()
+        self.pp._STATE.message_history.clear()
         if os.path.exists(self.pp.LONG_TERM_MEMORY_FILE):
             os.remove(self.pp.LONG_TERM_MEMORY_FILE)
-        self.pp._memory_cache = None
-        self.pp._memory_mtime = 0
+        self.pp._STATE._memory_cache = None
+        self.pp._STATE._memory_mtime = 0
 
     def tearDown(self):
         try:
@@ -80,8 +80,8 @@ class AiPluginStabilityTest(unittest.TestCase):
         self.assertEqual(len(self.pp._load_memories()["u0"]), 8)
 
     def test_history_debounce_and_context_window(self):
-        self.pp.CONFIG["max_history"] = 100
-        self.pp.CONFIG["context_window"] = 15
+        self.pp._STATE.CONFIG["max_history"] = 100
+        self.pp._STATE.CONFIG["context_window"] = 15
         ev = self._event()
         for i in range(20):
             self.pp.add_to_history(self._event(mid=i, text=f"m{i}"), "user", f"m{i}")
@@ -106,20 +106,20 @@ class AiPluginStabilityTest(unittest.TestCase):
 
     def test_worker_idle_timeout_and_queue_bound(self):
         pp = self.pp
-        pp.CONFIG["session_idle_sec"] = 1
-        pp.CONFIG["session_queue_max"] = 2
+        pp._STATE.CONFIG["session_idle_sec"] = 1
+        pp._STATE.CONFIG["session_queue_max"] = 2
         rec = pp._ensure_session_worker("idle-test")
         self.assertEqual(rec["q"].maxsize, 2)
         deadline = time.time() + 4
-        while time.time() < deadline and "idle-test" in pp._session_workers:
+        while time.time() < deadline and "idle-test" in pp._STATE._session_workers:
             time.sleep(0.1)
-        self.assertNotIn("idle-test", pp._session_workers)
+        self.assertNotIn("idle-test", pp._STATE._session_workers)
         self.assertFalse(rec["t"].is_alive())
 
     def test_worker_queue_overload_drops_oldest(self):
         pp = self.pp
-        pp.CONFIG["session_idle_sec"] = 30
-        pp.CONFIG["session_queue_max"] = 1
+        pp._STATE.CONFIG["session_idle_sec"] = 30
+        pp._STATE.CONFIG["session_queue_max"] = 1
         got = []
         gate = threading.Event()
         orig = pp._process_ai_item
@@ -147,7 +147,7 @@ class AiPluginStabilityTest(unittest.TestCase):
         finally:
             gate.set()
             pp._process_ai_item = orig
-            pp.CONFIG["session_idle_sec"] = 300
+            pp._STATE.CONFIG["session_idle_sec"] = 300
 
     def test_reload_old_atexit_does_not_overwrite_new_history(self):
         """重载账号后旧模块的 atexit 回调不得把 ai_history.json 覆盖回旧快照。"""
@@ -199,15 +199,15 @@ class AiPluginStabilityTest(unittest.TestCase):
             with open(hist, encoding="utf-8") as f:
                 self.assertEqual(json.load(f), expected)
             # 旧模块的 _on_unload 应已停掉旧 writer/atexit 注册
-            self.assertFalse(old._history_writer.is_alive())
+            self.assertFalse(old._STATE._history_writer.is_alive())
             with use_account(acct):
                 unload_account_plugins(acct)
         finally:
             tmp.cleanup()
 
     def test_queue_options_exposed_in_schema_and_defaults(self):
-        self.assertEqual(self.pp.CONFIG["session_queue_max"], 8)
-        self.assertEqual(self.pp.CONFIG["session_idle_sec"], 300)
+        self.assertEqual(self.pp._STATE.CONFIG["session_queue_max"], 8)
+        self.assertEqual(self.pp._STATE.CONFIG["session_idle_sec"], 300)
         schema = self.pp.__config_schema__
         self.assertEqual(schema["session_queue_max"]["path"], "session_queue_max")
         self.assertEqual(schema["session_idle_sec"]["path"], "session_idle_sec")

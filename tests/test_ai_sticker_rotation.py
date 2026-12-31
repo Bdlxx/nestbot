@@ -53,10 +53,10 @@ class AiStickerRotationTest(unittest.TestCase):
         from utils.account import use_account
         self._ctx = use_account(self.acct)
         self._ctx.__enter__()
-        self.pp.CONFIG["sticker_cooldown_sec"] = 0
-        self.pp.CONFIG["sticker_recent_window_sec"] = 1800
-        self.pp._sticker_state.clear()
-        self.pp._sticker_rot_loaded[0] = False
+        self.pp._STATE.CONFIG["sticker_cooldown_sec"] = 0
+        self.pp._STATE.CONFIG["sticker_recent_window_sec"] = 1800
+        self.pp._STATE._sticker_state.clear()
+        self.pp._STATE._sticker_rot_loaded[0] = False
         for p in self.files:
             with open(p, "wb") as f:
                 f.write(b"jpg")
@@ -70,8 +70,8 @@ class AiStickerRotationTest(unittest.TestCase):
         item = self.pp.__config_schema__["sticker_recent_window_sec"]
         self.assertEqual(item["group"], "表情包")
         self.assertEqual(item["default"], 1800)
-        self.assertEqual(self.pp.CONFIG["sticker_recent_window_sec"], 1800)
-        self.assertEqual(self.pp.__plugin_version__, "1.7.0")
+        self.assertEqual(self.pp._STATE.CONFIG["sticker_recent_window_sec"], 1800)
+        self.assertEqual(self.pp.__plugin_version__, "1.7.1")
 
     def test_random_start_and_persistence(self):
         with mock.patch.object(self.pp.random, "randrange", return_value=3) as fake:
@@ -86,8 +86,8 @@ class AiStickerRotationTest(unittest.TestCase):
     def test_persisted_rotation_survives_restart(self):
         with mock.patch.object(self.pp.random, "randrange", return_value=1):
             self.assertEqual(self.pp._sticker_pick("笑", "g1"), self.files[1])
-        self.pp._sticker_state.clear()
-        self.pp._sticker_rot_loaded[0] = False  # 模拟进程重启
+        self.pp._STATE._sticker_state.clear()
+        self.pp._STATE._sticker_rot_loaded[0] = False  # 模拟进程重启
         with mock.patch.object(self.pp.random, "randrange") as fake:
             pick = self.pp._sticker_pick("笑", "g1")
         self.assertEqual(pick, self.files[2])
@@ -96,8 +96,8 @@ class AiStickerRotationTest(unittest.TestCase):
     def test_persisted_continuation_exact_index(self):
         with mock.patch.object(self.pp.random, "randrange", return_value=2):
             self.assertEqual(self.pp._sticker_pick("笑", "g1"), self.files[2])
-        self.pp._sticker_state.clear()
-        self.pp._sticker_rot_loaded[0] = False
+        self.pp._STATE._sticker_state.clear()
+        self.pp._STATE._sticker_rot_loaded[0] = False
         self.assertEqual(self.pp._sticker_pick("笑", "g1"), self.files[3])
         with open(self.pp._STICKER_ROT_FILE, encoding="utf-8") as f:
             data = json.load(f)
@@ -105,27 +105,27 @@ class AiStickerRotationTest(unittest.TestCase):
 
     def test_recent_dedup_skips_used_file(self):
         now = time.time()
-        self.pp._sticker_state["g1"] = {
+        self.pp._STATE._sticker_state["g1"] = {
             "last": 0.0, "rot": {"笑": 1},
             "recent": [[self.files[1], now]],
         }
         pick = self.pp._sticker_pick("笑", "g1")
         self.assertEqual(pick, self.files[2])
-        self.assertEqual(self.pp._sticker_state["g1"]["rot"]["笑"], 3)
+        self.assertEqual(self.pp._STATE._sticker_state["g1"]["rot"]["笑"], 3)
 
     def test_recent_window_all_used_falls_back(self):
         now = time.time()
-        self.pp._sticker_state["g1"] = {
+        self.pp._STATE._sticker_state["g1"] = {
             "last": 0.0, "rot": {"笑": 2},
             "recent": [[p, now] for p in self.files],
         }
         self.assertEqual(self.pp._sticker_pick("笑", "g1"), self.files[2])
 
     def test_cooldown_does_not_advance_rotation(self):
-        self.pp.CONFIG["sticker_cooldown_sec"] = 300
-        self.pp._sticker_state["g1"] = {"last": time.time(), "rot": {"笑": 2}, "recent": []}
+        self.pp._STATE.CONFIG["sticker_cooldown_sec"] = 300
+        self.pp._STATE._sticker_state["g1"] = {"last": time.time(), "rot": {"笑": 2}, "recent": []}
         self.assertIsNone(self.pp._sticker_pick("笑", "g1"))
-        self.assertEqual(self.pp._sticker_state["g1"]["rot"]["笑"], 2)
+        self.assertEqual(self.pp._STATE._sticker_state["g1"]["rot"]["笑"], 2)
 
     def test_new_session_uses_random_start(self):
         with mock.patch.object(self.pp.random, "randrange", return_value=4):

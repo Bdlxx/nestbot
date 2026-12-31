@@ -98,7 +98,7 @@ class AiWebSearchTest(unittest.TestCase):
             ]})
 
         orig = self.pp.requests.get
-        self.pp._SEARCH_CACHE.clear()
+        self.pp._STATE._SEARCH_CACHE.clear()
         self.pp.requests.get = fake_get
         try:
             out = self.pp._searxng_search(["x"])
@@ -110,7 +110,7 @@ class AiWebSearchTest(unittest.TestCase):
         self.assertNotIn("dup", out)  # 重复 URL 被去重
 
     def test_searxng_search_empty(self):
-        self.pp._SEARCH_CACHE.clear()
+        self.pp._STATE._SEARCH_CACHE.clear()
         self.assertIn("搜索失败", self.pp._searxng_search([]))
 
     def test_search_reply_tool_loop_ok(self):
@@ -138,7 +138,7 @@ class AiWebSearchTest(unittest.TestCase):
         calls = []
         orig_post = self.pp._post_model
         orig_get = self.pp.requests.get
-        self.pp._SEARCH_CACHE.clear()
+        self.pp._STATE._SEARCH_CACHE.clear()
 
         def fake_post(mc, key, msgs, attempt, proto, extra=None, **kw):
             calls.append((extra, [dict(m) for m in msgs]))

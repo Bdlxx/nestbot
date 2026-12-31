@@ -28,7 +28,8 @@ MAIN_FILES = ("main.py", "main_multi.py", "web/api.py", "utils/api.py",
               "utils/img_host.py", "platforms/qq_official.py",
               "脚本/updater.py", "requirements.txt")
 PLUGIN_FILES = ("pseudo_persona.py", "music_parser.py", "jm_downloader.py",
-                "marry.py", "wordlib.py", "haruka.py", "video_parser.py")
+                "marry.py", "wordlib.py", "haruka.py", "video_parser.py",
+                "pseudo_persona_core/__init__.py", "pseudo_persona_core/state.py")
 _SHA_RE = re.compile(r"-?([0-9a-f]{40})$")
 
 

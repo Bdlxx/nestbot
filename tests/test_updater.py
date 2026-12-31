@@ -210,6 +210,27 @@ class UpdaterTest(unittest.TestCase):
             f.write("n")
         self.assertNotIn("plugins/notes.md", self.u.deploy_plugins(src, self.root))
 
+    def test_multi_deploy_plugins_core_subpackage_follows_owner(self):
+        """A-1：<plugin>_core/ 子包随所属插件部署（所属插件已装才新建），未安装的插件仍不自动装。"""
+        self._multi("111", "依星")
+        shared = os.path.join(self.root, "plugins")
+        os.makedirs(shared)
+        with open(os.path.join(shared, "pseudo_persona.py"), "w", encoding="utf-8") as f:
+            f.write("old")
+        src = os.path.join(self.tmp.name, "pluginsrc")
+        os.makedirs(os.path.join(src, "pseudo_persona_core"))
+        os.makedirs(os.path.join(src, "uninstalled_core"))
+        with open(os.path.join(src, "pseudo_persona.py"), "w", encoding="utf-8") as f:
+            f.write("new")
+        with open(os.path.join(src, "pseudo_persona_core", "state.py"), "w", encoding="utf-8") as f:
+            f.write("STATE")
+        with open(os.path.join(src, "uninstalled_core", "x.py"), "w", encoding="utf-8") as f:
+            f.write("X")
+        changed = self.u.deploy_plugins(src, self.root)
+        self.assertIn("plugins/pseudo_persona_core/state.py", changed)
+        self.assertTrue(os.path.isfile(os.path.join(shared, "pseudo_persona_core", "state.py")))
+        self.assertFalse(os.path.exists(os.path.join(shared, "uninstalled_core")))
+
 
 if __name__ == "__main__":
     unittest.main()

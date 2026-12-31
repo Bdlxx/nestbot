@@ -65,6 +65,14 @@ def _copy(sp, dp):
     shutil.copyfile(sp, dp)
 
 
+def _core_pkg_owner(rel):
+    """`<name>_core/...` → 所属插件名 `<name>`（A-1：子包随所属插件部署，不单独自动装）。"""
+    parts = str(rel or "").replace("\\", "/").split("/")
+    if len(parts) >= 2 and parts[0].endswith("_core") and parts[0] != "_core":
+        return parts[0][:-5]
+    return ""
+
+
 def _download(url, dest):
     req = urllib.request.Request(url, headers={"User-Agent": "nestbot-updater/1.0"})
     with urllib.request.urlopen(req, timeout=180) as r, open(dest, "wb") as f:
@@ -181,7 +189,9 @@ def _deploy_plugins_shared(src_plugin, root, dry=False):
                 continue
             dp = os.path.join(shared, rel)
             if not is_doc and not os.path.isfile(dp):
-                continue
+                owner = _core_pkg_owner(rel)
+                if not (owner and os.path.isfile(os.path.join(shared, owner + ".py"))):
+                    continue
             if _same(sp, dp):
                 continue
             changed.append("plugins/" + rel)
@@ -212,7 +222,9 @@ def deploy_plugins(src_plugin, root, dry=False):
                 rel = os.path.relpath(sp, src_plugin)
                 dp = os.path.join(pdir, rel)
                 if not os.path.isfile(dp):          # 没装过的插件不自动装
-                    continue
+                    owner = _core_pkg_owner(rel)
+                    if not (owner and os.path.isfile(os.path.join(pdir, owner + ".py"))):
+                        continue
                 if rel == "wordlib.py" and bot_name:
                     try:
                         with open(sp, encoding="utf-8") as fh:

@@ -29,6 +29,19 @@ def _literal(filename, name):
     raise KeyError(name)
 
 
+def _state_literal(attr):
+    """A-1 阶段 0 起，pseudo_persona 的可变默认值在 pseudo_persona_core/state.py 的 State.__init__ 里（self.X = {...}）。"""
+    p = os.path.join(SRC, "pseudo_persona_core", "state.py")
+    with open(p, encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign):
+            for t in n.targets:
+                if isinstance(t, ast.Attribute) and t.attr == attr:
+                    return ast.literal_eval(n.value)
+    raise KeyError(attr)
+
+
 class SchemaDeclaredTest(unittest.TestCase):
     def test_pseudo_persona_missing_keys_now_declared(self):
         schema = _literal("pseudo_persona.py", "__config_schema__")
@@ -50,7 +63,7 @@ class SchemaDeclaredTest(unittest.TestCase):
             self.assertEqual(default, by_path[path].get("default"), f"{path} 默认值不一致")
 
     def test_pseudo_persona_runtime_defaults(self):
-        cfg = _literal("pseudo_persona.py", "CONFIG")
+        cfg = _state_literal("CONFIG")
         self.assertIs(True, cfg["memory_llm"])
         self.assertEqual(20, cfg["memory_llm_timeout"])
         self.assertEqual(512, cfg["sticker_autocollect_max_edge"])

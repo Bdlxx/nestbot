@@ -44,15 +44,15 @@ class AiUsageBudgetTest(unittest.TestCase):
         from utils.account import use_account
         self._ctx = use_account(self.acct)
         self._ctx.__enter__()
-        self.pp.CONFIG["ai_usage_log"] = True
-        self.pp.CONFIG["ai_daily_budget"] = 0
-        self.pp.CONFIG["ai_cheap_model"] = ""
-        self.pp.CONFIG["context_char_budget"] = 12000
-        self.pp.CONFIG["memory_char_budget"] = 1500
-        self.pp._usage_today[:] = [-1, 0]
+        self.pp._STATE.CONFIG["ai_usage_log"] = True
+        self.pp._STATE.CONFIG["ai_daily_budget"] = 0
+        self.pp._STATE.CONFIG["ai_cheap_model"] = ""
+        self.pp._STATE.CONFIG["context_char_budget"] = 12000
+        self.pp._STATE.CONFIG["memory_char_budget"] = 1500
+        self.pp._STATE._usage_today[:] = [-1, 0]
         if os.path.isfile(self.pp._USAGE_FILE):
             os.unlink(self.pp._USAGE_FILE)
-        self.pp.message_history.clear()
+        self.pp._STATE.message_history.clear()
 
     def tearDown(self):
         self._ctx.__exit__(None, None, None)
@@ -81,16 +81,16 @@ class AiUsageBudgetTest(unittest.TestCase):
         self.assertEqual(lines[1]["error"], "rate limit")
 
     def test_daily_budget_gate(self):
-        self.pp.CONFIG["ai_daily_budget"] = 2
+        self.pp._STATE.CONFIG["ai_daily_budget"] = 2
         self.assertFalse(self.pp._usage_budget_exceeded())
         self.pp._record_usage("m1", "at")
         self.pp._record_usage("m1", "at")
         self.assertTrue(self.pp._usage_budget_exceeded())
-        self.pp.CONFIG["ai_daily_budget"] = 0
+        self.pp._STATE.CONFIG["ai_daily_budget"] = 0
         self.assertFalse(self.pp._usage_budget_exceeded())
 
     def test_budget_blocks_non_master_but_allows_master(self):
-        self.pp.CONFIG["ai_daily_budget"] = 1
+        self.pp._STATE.CONFIG["ai_daily_budget"] = 1
         self.pp._record_usage("m1", "at")
         orig_pt, orig_enq, orig_master = self.pp._pt_enabled, self.pp._enqueue_session_item, self.pp.is_master
         captured = []
@@ -112,7 +112,7 @@ class AiUsageBudgetTest(unittest.TestCase):
                    "url": "https://x.test", "protocol": "openai"}
         m_main = {"id": "m2", "name": "主模型", "key": "k", "model": "main",
                   "url": "https://x.test", "protocol": "openai"}
-        self.pp.CONFIG["ai_cheap_model"] = "m1"
+        self.pp._STATE.CONFIG["ai_cheap_model"] = "m1"
         seen = []
 
         class Resp:
@@ -150,8 +150,8 @@ class AiUsageBudgetTest(unittest.TestCase):
     def test_context_char_budget_trims_oldest(self):
         ev = self._ev()
         key = self.pp.get_session_key(ev)
-        self.pp.CONFIG["context_char_budget"] = 400
-        self.pp.message_history[key] = [
+        self.pp._STATE.CONFIG["context_char_budget"] = 400
+        self.pp._STATE.message_history[key] = [
             {"role": "user", "content": f"老消息{i}" + "啊" * 100, "user_id": "123456"}
             for i in range(8)
         ] + [{"role": "assistant", "content": "最近回复" * 5}]
@@ -162,7 +162,7 @@ class AiUsageBudgetTest(unittest.TestCase):
         self.assertLess(len(ctx), 9)
 
     def test_memory_char_budget_keeps_boundaries(self):
-        self.pp.CONFIG["memory_char_budget"] = 400
+        self.pp._STATE.CONFIG["memory_char_budget"] = 400
         facts = [{"text": f"用户身份{i}" + "很长的事实" * 12, "kind": "fact", "ts": time.time() - (20 - i)}
                  for i in range(15)]
         with mock.patch.object(self.pp, "get_user_memories", return_value=facts):

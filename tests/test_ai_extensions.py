@@ -63,19 +63,19 @@ class AiExtensionsTest(unittest.TestCase):
         from utils.account import use_account
         self._ctx = use_account(self.acct)
         self._ctx.__enter__()
-        self.pp._SEARCH_CACHE.clear()
+        self.pp._STATE._SEARCH_CACHE.clear()
 
     def tearDown(self):
         self._ctx.__exit__(None, None, None)
 
     def test_version_bumped(self):
-        self.assertEqual(self.pp.__plugin_version__, "1.7.0")
+        self.assertEqual(self.pp.__plugin_version__, "1.7.1")
 
     def test_web_search_help_mentions_self_hosted(self):
         item = self.pp.__config_schema__["web_search_enabled"]
         self.assertTrue(item["default"])
         self.assertEqual(item["group"], "普通模式")
-        self.assertTrue(self.pp.CONFIG["web_search_enabled"])
+        self.assertTrue(self.pp._STATE.CONFIG["web_search_enabled"])
         help_text = self.pp.__config_schema__["web_search_enabled"]["help"]
         self.assertIn("SearXNG", help_text)
         self.assertIn("不使用模型厂商", help_text)
@@ -248,8 +248,8 @@ class AiExtensionsTest(unittest.TestCase):
     def test_call_model_fallback_without_health_side_effects(self):
         orig_targets = self.pp._targets
         orig_plain = self.pp._plain_reply
-        orig_cooldown = dict(self.pp._MODEL_COOLDOWN)
-        orig_active = self.pp._active_model
+        orig_cooldown = dict(self.pp._STATE._MODEL_COOLDOWN)
+        orig_active = self.pp._STATE._active_model
         attempts = []
 
         def fake_plain(mc, key, msgs, attempt, proto, **kw):
@@ -271,8 +271,8 @@ class AiExtensionsTest(unittest.TestCase):
         finally:
             self.pp._targets = orig_targets
             self.pp._plain_reply = orig_plain
-            self.pp._MODEL_COOLDOWN = orig_cooldown
-            self.pp._active_model = orig_active
+            self.pp._STATE._MODEL_COOLDOWN = orig_cooldown
+            self.pp._STATE._active_model = orig_active
         self.assertEqual(text, "乙的答案")
         self.assertIsNone(err)
         self.assertEqual([a[0] for a in attempts], ["甲", "乙"])
@@ -327,7 +327,7 @@ class AiExtensionsTest(unittest.TestCase):
         self.assertEqual(seen["kw"]["max_tokens"], 300)
         self.assertEqual(seen["kw"]["record_health"], False)
         self.assertEqual(seen["kw"]["max_targets"], 3)
-        self.assertEqual(seen["kw"]["timeout"], float(self.pp.CONFIG.get("memory_llm_timeout", 20) or 20))
+        self.assertEqual(seen["kw"]["timeout"], float(self.pp._STATE.CONFIG.get("memory_llm_timeout", 20) or 20))
 
 
 if __name__ == "__main__":
