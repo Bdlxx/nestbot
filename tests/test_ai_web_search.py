@@ -101,7 +101,7 @@ class AiWebSearchTest(unittest.TestCase):
         self.pp._STATE._SEARCH_CACHE.clear()
         self.pp.requests.get = fake_get
         try:
-            out = self.pp._searxng_search(["x"])
+            out = self.pp._search._searxng_search(["x"])
         finally:
             self.pp.requests.get = orig
         self.assertIn("T1", out)
@@ -111,7 +111,7 @@ class AiWebSearchTest(unittest.TestCase):
 
     def test_searxng_search_empty(self):
         self.pp._STATE._SEARCH_CACHE.clear()
-        self.assertIn("搜索失败", self.pp._searxng_search([]))
+        self.assertIn("搜索失败", self.pp._search._searxng_search([]))
 
     def test_search_reply_tool_loop_ok(self):
         orig = self.pp._post_model
@@ -166,7 +166,7 @@ class AiWebSearchTest(unittest.TestCase):
 
     def test_search_reply_tool_loop_with_execution(self):
         orig_post = self.pp._post_model
-        orig_searx = self.pp._searxng_search
+        orig_searx = self.pp._search._searxng_search
         executed = []
 
         def fake_post(mc, key, msgs, attempt, proto, extra=None, **kw):
@@ -179,14 +179,14 @@ class AiWebSearchTest(unittest.TestCase):
             return FakeResp(200, {"choices": [{"message": _msg("plain")}]})
 
         self.pp._post_model = fake_post
-        self.pp._searxng_search = lambda q: executed.append(q) or "R"
+        self.pp._search._searxng_search = lambda q: executed.append(q) or "R"
         try:
             text, err = self.pp._search_reply(
                 {"provider": "", "protocol": "openai"}, "k",
                 [{"role": "user", "content": "x"}], "m")
         finally:
             self.pp._post_model = orig_post
-            self.pp._searxng_search = orig_searx
+            self.pp._search._searxng_search = orig_searx
         self.assertEqual(text, "最终")
         self.assertIsNone(err)
         self.assertEqual(executed, [["q"]])

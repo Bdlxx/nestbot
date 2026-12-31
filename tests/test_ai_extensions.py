@@ -69,7 +69,7 @@ class AiExtensionsTest(unittest.TestCase):
         self._ctx.__exit__(None, None, None)
 
     def test_version_bumped(self):
-        self.assertEqual(self.pp.__plugin_version__, "1.7.2")
+        self.assertEqual(self.pp.__plugin_version__, "1.7.3")
 
     def test_web_search_help_mentions_self_hosted(self):
         item = self.pp.__config_schema__["web_search_enabled"]
@@ -203,7 +203,7 @@ class AiExtensionsTest(unittest.TestCase):
         self.pp._plain_reply = fake_plain
         self.pp.requests.get = fake_get
         try:
-            text, err = self.pp._prefetch_search_reply(
+            text, err = self.pp._search._prefetch_search_reply(
                 {"protocol": "gemini", "model": "gemini-2.5-flash"}, "k",
                 [{"role": "user", "content": "今天有什么新闻？"}], "G")
         finally:
@@ -216,19 +216,19 @@ class AiExtensionsTest(unittest.TestCase):
 
     def test_search_reply_gemini_uses_prefetch(self):
         seen = {}
-        orig_prefetch = self.pp._prefetch_search_reply
+        orig_prefetch = self.pp._search._prefetch_search_reply
 
         def fake_prefetch(mc, key, msgs, attempt, **kw):
             seen["attempt"] = attempt
             return "预取答案", None
 
-        self.pp._prefetch_search_reply = fake_prefetch
+        self.pp._search._prefetch_search_reply = fake_prefetch
         try:
             text, err = self.pp._search_reply(
                 {"protocol": "gemini", "model": "gemini-2.5-flash"}, "k",
                 [{"role": "user", "content": "天气?"}], "G")
         finally:
-            self.pp._prefetch_search_reply = orig_prefetch
+            self.pp._search._prefetch_search_reply = orig_prefetch
         self.assertEqual(text, "预取答案")
         self.assertIsNone(err)
         self.assertEqual(seen["attempt"], "G")
@@ -294,15 +294,15 @@ class AiExtensionsTest(unittest.TestCase):
         self.pp._targets = lambda need_vision=False: [
             ("甲", {"id": "a", "key": "k1", "protocol": "openai"})]
         self.pp._post_model = fake_post
-        orig_searx = self.pp._searxng_search
-        self.pp._searxng_search = lambda q: "RESULT"
+        orig_searx = self.pp._search._searxng_search
+        self.pp._search._searxng_search = lambda q: "RESULT"
         try:
             text, err = self.pp._call_model(
                 [{"role": "user", "content": "新闻"}], tools=True)
         finally:
             self.pp._targets = orig_targets
             self.pp._post_model = orig_post
-            self.pp._searxng_search = orig_searx
+            self.pp._search._searxng_search = orig_searx
         self.assertEqual(text, "完成")
         self.assertIsNone(err)
         self.assertEqual(counts[0].get("tools"), [self.pp._WEB_SEARCH_TOOL])
