@@ -1492,14 +1492,194 @@ def _read_declared_schema_raw(src_path):
     return None, '', []
 
 
-def _plugin_cfg_payload(b, meta, pkey=None):
-    """一个插件的完整配置数据：声明字段 + 当前值 + 是否声明 + schema 自身的问题"""
+_SECRET_MASK = "********"
+
+
+def _secret_is_blank(v):
+    """空 / None / 掩码：都表示「管理员会话没看到真实密钥、也没主动填新值」。"""
+    if v is None:
+        return True
+    if isinstance(v, str):
+        s = v.strip()
+        return s == "" or s == _SECRET_MASK
+    if isinstance(v, (list, dict)):
+        return len(v) == 0
+    return False
+
+
+def _mask_secret_keys(obj):
+    """递归：名字像密钥的键（cookie/token/secret...）的非空字符串值 → 掩码。原地改。"""
+    if isinstance(obj, dict):
+        for k in list(obj.keys()):
+            v = obj[k]
+            if isinstance(v, str) and v.strip() and _cs.is_secret_key(str(k)):
+                obj[k] = _SECRET_MASK
+            else:
+                _mask_secret_keys(v)
+    elif isinstance(obj, list):
+        for x in obj:
+            _mask_secret_keys(x)
+
+
+def _mask_config_values(values, fields):
+    """按归一化后的字段表把密钥类字段替换成掩码（返回新 dict，不改原配置对象）。
+
+    2027-01-02 审查收尾：插件配置接口（`/api/bot/<n>/plugins/<key>/schema`）过去把
+    persona_config 里的模型 API Key / 运营商 Key / TTS Key 原样回给任何已登录会话
+    （包括 QQ 令牌登录的管理员）。现在非主人会话只看到掩码；保存时由
+    `_fill_submitted_secrets` / `_restore_config_secrets` 把掩码还原成磁盘原值。
+    """
+    import copy
+    out = copy.deepcopy(values) if isinstance(values, dict) else {}
+    for f in fields or []:
+        path = _cs.field_path(f)
+        ftype = f.get("type")
+        if ftype == "password":
+            if _cs.has_path(out, path):
+                cur = _cs.get_path(out, path)
+                if not _secret_is_blank(cur):
+                    _cs.set_path(out, path, _SECRET_MASK)
+        elif ftype == "object_list":
+            if not _cs.has_path(out, path):
+                continue
+            arr = _cs.get_path(out, path)
+            subs = [sf.get("name") for sf in (f.get("item_fields") or [])
+                    if sf.get("type") == "password"]
+            if not subs or not isinstance(arr, list):
+                continue
+            for item in arr:
+                if not isinstance(item, dict):
+                    continue
+                for sk in subs:
+                    if sk and not _secret_is_blank(item.get(sk)):
+                        item[sk] = _SECRET_MASK
+        elif ftype == "json" or (ftype == "list" and f.get("item_type") == "json"):
+            if _cs.has_path(out, path):
+                _mask_secret_keys(_cs.get_path(out, path))
+    return out
+
+
+def _restore_secret_keys(new, old):
+    """把 new 里仍为空/掩码的密钥键，按 old 的原值还原（原地改 new）。"""
+    if isinstance(new, dict) and isinstance(old, dict):
+        for k in list(new.keys()):
+            if k not in old:
+                continue
+            nv, ov = new[k], old[k]
+            if isinstance(nv, str) and _cs.is_secret_key(str(k)) and _secret_is_blank(nv):
+                if not _secret_is_blank(ov):
+                    new[k] = ov
+            else:
+                _restore_secret_keys(nv, ov)
+    elif isinstance(new, list) and isinstance(old, list):
+        for a, b in zip(new, old):
+            _restore_secret_keys(a, b)
+
+
+def _fill_submitted_secrets(submitted, original, fields):
+    """提交的表单（字段名 → 值）里，密钥字段若是空/掩码 → 填入磁盘原值（原地改）。
+
+    这样管理员「只改了别的字段就保存」不会把 API Key 清空；管理员自己填了新值则照常覆盖。
+    """
+    if not isinstance(submitted, dict) or not isinstance(original, dict):
+        return submitted
+    for f in fields or []:
+        name = f.get("name")
+        if not name:
+            continue
+        path = _cs.field_path(f)
+        ftype = f.get("type")
+        old = _cs.get_path(original, path) if _cs.has_path(original, path) else None
+        if ftype == "password":
+            if _secret_is_blank(submitted.get(name)) and not _secret_is_blank(old):
+                submitted[name] = old
+        elif ftype == "object_list":
+            cur_arr = submitted.get(name)
+            if not isinstance(cur_arr, list) or not isinstance(old, list):
+                continue
+            subs = [sf.get("name") for sf in (f.get("item_fields") or [])
+                    if sf.get("type") == "password"]
+            if not subs:
+                continue
+            idf = f.get("id_field") or "id"
+            old_by_id = {}
+            old_by_idx = {}
+            for i, it in enumerate(old):
+                if not isinstance(it, dict):
+                    continue
+                old_by_idx[i] = it
+                if it.get(idf):
+                    old_by_id[str(it.get(idf))] = it
+            for i, it in enumerate(cur_arr):
+                if not isinstance(it, dict):
+                    continue
+                src = old_by_id.get(str(it.get(idf))) if it.get(idf) else None
+                if src is None:
+                    src = old_by_idx.get(i)
+                if not isinstance(src, dict):
+                    continue
+                for sk in subs:
+                    if sk and _secret_is_blank(it.get(sk)) and not _secret_is_blank(src.get(sk)):
+                        it[sk] = src.get(sk)
+    return submitted
+
+
+def _restore_config_secrets(merged, original, fields):
+    """合并完成后的兜底（也覆盖 JSON 原文页签）：把掩码/空的密钥字段还原成磁盘原值。"""
+    if not isinstance(merged, dict) or not isinstance(original, dict):
+        return merged
+    for f in fields or []:
+        path = _cs.field_path(f)
+        ftype = f.get("type")
+        old = _cs.get_path(original, path) if _cs.has_path(original, path) else None
+        cur = _cs.get_path(merged, path) if _cs.has_path(merged, path) else None
+        if ftype == "password":
+            if _secret_is_blank(cur) and not _secret_is_blank(old):
+                _cs.set_path(merged, path, old)
+        elif ftype == "object_list":
+            if not isinstance(cur, list) or not isinstance(old, list):
+                continue
+            subs = [sf.get("name") for sf in (f.get("item_fields") or [])
+                    if sf.get("type") == "password"]
+            if not subs:
+                continue
+            idf = f.get("id_field") or "id"
+            old_by_id = {str(it.get(idf)): it for it in old
+                         if isinstance(it, dict) and it.get(idf)}
+            for i, it in enumerate(cur):
+                if not isinstance(it, dict):
+                    continue
+                if it.get(idf) and str(it.get(idf)) in old_by_id:
+                    src = old_by_id[str(it.get(idf))]
+                elif i < len(old) and isinstance(old[i], dict):
+                    src = old[i]
+                else:
+                    continue
+                for sk in subs:
+                    if sk and _secret_is_blank(it.get(sk)) and not _secret_is_blank(src.get(sk)):
+                        it[sk] = src.get(sk)
+        elif ftype == "json" or (ftype == "list" and f.get("item_type") == "json"):
+            _restore_secret_keys(cur, old)
+    return merged
+
+
+def _plugin_cfg_payload(b, meta, pkey=None, *, mask_secrets=False):
+    """一个插件的完整配置数据：声明字段 + 当前值 + 是否声明 + schema 自身的问题
+
+    mask_secrets=True（非主人会话）时，password 字段 / 对象列表的 password 子字段 /
+    json 里的密钥键都替换成 `********`；values 与 flat 也基于掩码后的配置重建，
+    不会从旁路泄漏真实密钥。
+    """
     dd = os.path.join(b['dir'], 'data')
     pd = _plugins_dir(b)
     cf = (meta or {}).get('config_file') or ''
     cfg = read_json(os.path.join(dd, cf)) if cf else {}
     declared, declared_by, errs = _read_declared_schema(_plugin_source_path(pd, meta))
     payload = _cs.build_payload(declared, cfg)
+    if mask_secrets:
+        masked = _mask_config_values(cfg, payload.get('fields') or [])
+        payload = _cs.build_payload(declared, masked)
+        payload['masked'] = True
     payload['schema_errors'] = list(payload.get('schema_errors') or []) + list(errs or [])
     payload['declared_by'] = declared_by
     payload['plugin'] = pkey or (meta or {}).get('name_en') or ''
@@ -2929,7 +3109,9 @@ def get_plugin_schema(num, pkey):
     meta = _pt.get_plugin_meta(pkey, pd)
     if not meta:
         return jsonify({'ok': False, 'error': f'未知插件: {pkey}'}), 404
-    return jsonify({'ok': True, 'data': _plugin_cfg_payload(b, meta, pkey)})
+    # 非主人会话（QQ 令牌登录的管理员）看不到插件配置里的明文密钥，只看到掩码
+    payload = _plugin_cfg_payload(b, meta, pkey, mask_secrets=not _is_master_session())
+    return jsonify({'ok': True, 'data': payload})
 
 
 def _normalize_model_rows(merged):
@@ -3581,9 +3763,13 @@ def save_config(num):
     merged = dict(original or {})
 
     payload = _plugin_cfg_payload(b, meta, plugin)
+    is_master = _is_master_session()
     if payload['declared'] and not raw:
         # 插件**自己声明**了配置项 → 按声明做类型转换与校验（path 决定写回哪一段）
         fields = {f['name']: f for f in payload['fields']}
+        if not is_master:
+            # 非主人看到/提交的是掩码或空：还原成磁盘原值，避免"只改别的字段"把密钥清空
+            _fill_submitted_secrets(cfg, original or {}, payload['fields'])
         ok, merged, errs = _cs.validate_and_merge(fields, merged, cfg, strict=True)
         if not ok:
             # 精确到字段的错误：前端能标红到控件，且**一字节都不落盘**
@@ -3593,6 +3779,9 @@ def save_config(num):
         merged = _legacy_merge(merged, cfg)
         if raw and payload['declared']:
             _restore_readonly(merged, original, payload['fields'])
+    if not is_master:
+        # 兜底（JSON 原文页签 / 未声明插件的嵌套密钥）：掩码或空 → 磁盘原值
+        _restore_config_secrets(merged, original or {}, payload['fields'])
 
     merged = _normalize_model_rows(merged)   # 模型库：补主键/协议、显示名去重
     write_json(config_path, merged)
@@ -3635,6 +3824,22 @@ def model_test(num):
                 if isinstance(_p, dict) and str(_p.get('id') or '') == pid:
                     url = url or str(_p.get('url') or '').strip()
                     key = key or str(_p.get('key') or '').strip()
+                    break
+        except Exception:
+            pass
+    if not key or not url:
+        # 非主人会话里表单回显的是掩码/空（管理员看不到密钥）：按 id/显示名从磁盘找原值，
+        # 这样「测试」按钮仍能测已保存的模型（密钥只在服务端使用，不回显）
+        try:
+            _pcfg = read_json(os.path.join(BOTS[num]['dir'], 'data', 'persona_config.json')) or {}
+            _want = str(d.get('id') or '').strip()
+            for _m in (_pcfg.get('models') or []):
+                if not isinstance(_m, dict):
+                    continue
+                if ((_want and str(_m.get('id') or '') == _want)
+                        or (name and str(_m.get('name') or '') == name)):
+                    url = url or str(_m.get('url') or '').strip()
+                    key = key or str(_m.get('key') or '').strip()
                     break
         except Exception:
             pass
