@@ -71,7 +71,7 @@ class AiStickerRotationTest(unittest.TestCase):
         self.assertEqual(item["group"], "表情包")
         self.assertEqual(item["default"], 1800)
         self.assertEqual(self.pp._STATE.CONFIG["sticker_recent_window_sec"], 1800)
-        self.assertEqual(self.pp.__plugin_version__, "1.7.7")
+        self.assertEqual(self.pp.__plugin_version__, "1.7.8")
 
     def test_random_start_and_persistence(self):
         with mock.patch.object(self.pp.random, "randrange", return_value=3) as fake:

@@ -182,8 +182,11 @@ class AiUsageBudgetTest(unittest.TestCase):
         ] + [{"role": "assistant", "content": "最近回复" * 5}]
         ctx = self.pp.get_context_for_ai(ev)
         total = sum(len(str(m.get("content") or "")) for m in ctx)
-        self.assertLessEqual(total, 400 + 20)
-        self.assertEqual(ctx[-1]["content"], "最近回复" * 5)
+        # 邻域框预算：裁到只剩最近 2 条原文 + 边界提示（边界提示不计入大块截断）
+        self.assertLessEqual(total, 400 + 60)
+        # 最近一条 assistant 消息仍被保留（边界提示「← 接下来这条…」在其之后）
+        self.assertTrue(any((m.get("content") or "") == "最近回复" * 5 for m in ctx))
+        self.assertTrue(ctx[-1]["content"].startswith("← 接下来这条"))
         self.assertLess(len(ctx), 9)
 
     def test_memory_char_budget_keeps_boundaries(self):

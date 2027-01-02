@@ -79,16 +79,21 @@ class AiPluginStabilityTest(unittest.TestCase):
         got["u0"].clear()
         self.assertEqual(len(self.pp._load_memories()["u0"]), 8)
 
-    def test_history_debounce_and_context_window(self):
+    def test_history_debounce_and_anchor_window(self):
         self.pp._STATE.CONFIG["max_history"] = 100
-        self.pp._STATE.CONFIG["context_window"] = 15
-        ev = self._event()
+        self.pp._STATE.CONFIG["anchor_before"] = 15
+        ev = self._event(mid=9999)  # 触发条 message_id 不在历史里 → 锚点=历史末尾
         for i in range(20):
             self.pp.add_to_history(self._event(mid=i, text=f"m{i}"), "user", f"m{i}")
         ctx = self.pp.get_context_for_ai(ev)
-        recent = [c for c in ctx if not str(c.get("content") or "").startswith("[历史摘要]")]
-        self.assertEqual(len(recent), 15, "context_window>10 应生效")
-        self.assertTrue(ctx[-1]["content"].endswith("m19"))
+        # 邻域框 15 条原文 + 更早摘要 + 边界提示
+        summary = [c for c in ctx if (c.get("content") or "").startswith("[更早的消息记录")]
+        boundary = [c for c in ctx if (c.get("content") or "").startswith("← 接下来这条")]
+        block = [c for c in ctx if (c.get("content") or "").startswith("tester(10001):")]
+        self.assertEqual(len(summary), 1)
+        self.assertEqual(len(boundary), 1)
+        self.assertEqual(len(block), 15, "anchor_before=15 应框 15 条原文")
+        self.assertTrue(any((c.get("content") or "").endswith("m19") for c in ctx))
         # 后台去抖写盘：不立即落盘，但短时间内应写入完整快照
         deadline = time.time() + 3
         while time.time() < deadline:
