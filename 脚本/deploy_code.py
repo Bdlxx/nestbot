@@ -7,8 +7,8 @@ NapCat 实例是 `main.py`，官方机器人实例是 `qqbot_main.py`。
 NapCat 入口，官方机器人静默掉线。以后一律用这个脚本同步。
 
 同步内容：
-- `transports/` `core/` `db/` `utils/` → 所有实例
-- `platforms/` → 只有本来就存在 `platforms/` 的实例（官方）
+- `transports/` `core/` `db/` `delivery/` `platforms/` `utils/` `app/` → 所有实例
+  （`app/` 自 2027-01-02 起被 main.py 的 handle_event 引用：`app.panel_login`）
 - 入口：`config.json` 的 `PLATFORM == "qq_official"` → `qqbot_main.py`，否则 `main.py`
 - 如果实例里还没有 `main_legacy.py`，用仓库里的旧入口模板补上
   （NapCat → `main_legacy.py`，官方 → `qqbot_main_legacy.py`；绝不拿新入口冒充回退文件）
@@ -27,7 +27,7 @@ import shutil
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CODE_DIRS = ("transports", "core", "db", "delivery", "platforms", "utils")
+CODE_DIRS = ("transports", "core", "db", "delivery", "platforms", "utils", "app")
 IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc")
 
 # 2026-12-04：utils/ 改成整目录同步。原来只同步下面三个文件，改

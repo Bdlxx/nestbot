@@ -333,6 +333,13 @@ def _send_png(event, path):
     except Exception as e:
         print(f"[在线状态] 图片发送失败: {e}")
         return False
+    finally:
+        # 已读进内存并发出，临时 PNG 可以删了（审查 #5）
+        try:
+            from utils.status_card import unlink_quiet
+            unlink_quiet(path)
+        except Exception:
+            pass
 
 
 def try_handle(event):

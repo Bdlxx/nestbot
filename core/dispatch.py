@@ -62,6 +62,11 @@ class Dispatcher:
         self.log = log
         self._stats = {"events": 0, "primary": 0, "shadow": 0, "deduped": 0,
                        "dispatched": 0, "handled": 0, "errors": 0}
+        # 2027-01-02 审查 #4：NapCat WS 线程与官方 worker 线程会同时 submit/observe_identity。
+        # 下面这些可变状态（_stats/_seen/_official_*/_local_index/_cid_uids/_ident_seen）
+        # 统一由 _lock 保护；插件 handler 与 on_identity 回调**不在锁内**调用，避免慢回调
+        # 卡住另一条收线程，也避免回调重入死锁。deduper / lease 自带锁。
+        self._lock = threading.RLock()
 
     # ---- 健康 ----
     def set_health(self, transport: str, *, online: Optional[bool] = None,
@@ -69,23 +74,28 @@ class Dispatcher:
         self.lease.set_health(transport, online=online, authorized=authorized)
 
     # ---- 入站 ----
+    def _stat_inc(self, key: str, n: int = 1) -> None:
+        with self._lock:
+            self._stats[key] = self._stats.get(key, 0) + n
+
     def submit(self, transport: str, event) -> dict:
-        self._stats["events"] += 1
+        self._stat_inc("events")
         if not isinstance(event, dict):
-            self._stats["errors"] += 1
+            self._stat_inc("errors")
             return {"dispatched": False, "reason": "not-dict"}
         try:
             ce = canonicalize(transport, event, self_ids=self.self_ids)
         except Exception as e:
-            self._stats["errors"] += 1
+            self._stat_inc("errors")
             self.log(f"[分发] 规范化失败 {transport}: {type(e).__name__}: {e}")
             return {"dispatched": False, "reason": "canonical-error"}
 
         sid = ce.get("sid")
-        self._note_official_capability(transport, sid, event)
-        primary = self._primary_for(transport, sid)
-        if sid:
-            self._seen.setdefault(transport, set()).add(sid)
+        with self._lock:
+            self._note_official_capability(transport, sid, event)
+            primary = self._primary_for(transport, sid)
+            if sid:
+                self._seen.setdefault(transport, set()).add(sid)
         role = "primary" if transport == primary else "shadow"
 
         cid, should_dispatch = self.deduper.resolve(
@@ -94,7 +104,7 @@ class Dispatcher:
             try:
                 self.store.merge_canonical(ce, role=role, cid=cid, primary_transport=primary)
             except Exception as e:
-                self._stats["errors"] += 1
+                self._stat_inc("errors")
                 self.log(f"[分发] 落库失败: {type(e).__name__}: {e}")
 
         # 双源身份配对：优先用「同 cid 的两个 observation」，未绑定时再用
@@ -102,36 +112,45 @@ class Dispatcher:
         try:
             if (self.on_identity is not None and ce.get("kind") == "chat"
                     and ce.get("direction") == "in" and ce.get("uid")):
-                per = self._cid_uids.setdefault(cid, {})
-                per[str(transport)] = str(ce.get("uid"))
-                self._match_identity_local(ce, event, transport, sid)
-                if len(self._cid_uids) > 2000:
-                    self._cid_uids = {k: v for k, v in list(self._cid_uids.items())[-1000:]}
+                with self._lock:
+                    per = self._cid_uids.setdefault(cid, {})
+                    per[str(transport)] = str(ce.get("uid"))
+                    if len(self._cid_uids) > 2000:
+                        self._cid_uids = {k: v for k, v in list(self._cid_uids.items())[-1000:]}
+                for pair, pair_sid in self._match_identity_local(ce, event, transport, sid):
+                    self._notify_identity(pair, pair_sid)
         except Exception as e:
             self.log(f"[分发] 身份配对失败: {type(e).__name__}: {e}")
 
         if role == "shadow":
-            self._stats["shadow"] += 1
+            self._stat_inc("shadow")
             return {"role": role, "cid": cid, "dispatched": False}
-        self._stats["primary"] += 1
+        self._stat_inc("primary")
         if not should_dispatch:
-            self._stats["deduped"] += 1
+            self._stat_inc("deduped")
             return {"role": role, "cid": cid, "dispatched": False, "deduped": True}
 
-        self._stats["dispatched"] += 1
+        self._stat_inc("dispatched")
         event2 = project(ce, role="primary", cid=cid)
         handled = False
         for handler in self.handlers:
             try:
                 handled = bool(handler(event2))
             except Exception as e:
-                self._stats["errors"] += 1
+                self._stat_inc("errors")
                 self.log(f"[分发] 插件异常: {type(e).__name__}: {e}")
                 continue
             if handled:
-                self._stats["handled"] += 1
+                self._stat_inc("handled")
                 break
         return {"role": role, "cid": cid, "dispatched": True, "handled": handled}
+
+    def _notify_identity(self, pair, sid) -> None:
+        """锁外调用 on_identity（写绑定可能落盘/开连接，不能在 Dispatcher 锁内）。"""
+        try:
+            self.on_identity(pair[0], pair[1], sid)
+        except Exception as e:
+            self.log(f"[分发] 身份绑定回调失败: {type(e).__name__}: {e}")
 
     def observe_identity(self, transport: str, event) -> bool:
         """只把一条消息送进「本地双源身份配对」索引。
@@ -151,49 +170,56 @@ class Dispatcher:
             return False
         if ce.get("kind") != "chat" or ce.get("direction") != "in" or not ce.get("uid"):
             return False
-        before = len(self._ident_seen)
+        with self._lock:
+            before = len(self._ident_seen)
         try:
-            self._match_identity_local(ce, event, transport, ce.get("sid"))
+            pairs = self._match_identity_local(ce, event, transport, ce.get("sid"))
         except Exception as e:
             self.log(f"[分发] 本地身份配对观察失败: {type(e).__name__}: {e}")
-            return False
-        return len(self._ident_seen) > before
+            pairs = []
+        for pair, pair_sid in pairs:
+            self._notify_identity(pair, pair_sid)
+        return bool(pairs)
 
     # ---- 主源判定（灰度策略）----
     def _match_identity_local(self, ce: dict, event: dict, transport: str,
-                              sid: Optional[str]) -> None:
-        """在实例自己的消息流里配对 openid ↔ QQ。
+                              sid: Optional[str]) -> list:
+        """在实例自己的消息流里配对 openid ↔ QQ；返回 [(pair, sid)]（由调用方在锁外通知）。
 
         2026-12-04：原来是"先 `store.flush(0.2)` 再开 sqlite 连接查库"，而这段跑在
         **收线程**上、对每条聊天消息都执行一遍 —— dual 实例里等于每条消息一次线程创建
         + 最多 200ms 等待 + 一次查询。现在拆成两层：
         - 内存索引（同会话 + 同文本 + 5 秒）：同步，绝大多数情况直接命中；
         - 消息库回查（10 秒窗口，覆盖重启/乱序等边角）：丢给后台线程，不占收线程。
+        2027-01-02：索引/已配对集合在 self._lock 内读写；on_identity 不在锁内调用。
         """
         if self.on_identity is None:
-            return
+            return []
         text = str(ce.get("text_norm") or "")
         if len(text) < 2:
-            return
+            return []
         sender = event.get("sender") or {}
         name = str(sender.get("card") or sender.get("nickname") or "")
         now = float(ce.get("ts") or self.now())
         sid_s = str(sid or "")
         uid = str(ce.get("uid") or "")
 
-        if not self._match_in_memory(now, sid_s, text, transport, uid):
-            self._queue_identity_lookup(transport, sid_s, text, now, uid)
-
-        key = (sid_s, text)
-        rows = self._local_index.setdefault(key, [])
-        rows[:] = [r for r in rows if now - r[0] <= 30]
-        rows.append((now, str(transport), uid, name))
-        if len(self._local_index) > 2000:
-            self._local_index = dict(list(self._local_index.items())[-1000:])
+        with self._lock:
+            matched = self._match_in_memory(now, sid_s, text, transport, uid)
+            if not matched:
+                self._queue_identity_lookup(transport, sid_s, text, now, uid)
+            key = (sid_s, text)
+            rows = self._local_index.setdefault(key, [])
+            rows[:] = [r for r in rows if now - r[0] <= 30]
+            rows.append((now, str(transport), uid, name))
+            if len(self._local_index) > 2000:
+                self._local_index = dict(list(self._local_index.items())[-1000:])
+        return [(pair, sid_s) for pair in matched]
 
     def _match_in_memory(self, now: float, sid: str, text: str, transport: str,
-                         uid: str) -> bool:
-        """内存索引匹配：同会话 + 同文本 + 5 秒内 + 两个 uid 形态互补。"""
+                         uid: str) -> list:
+        """内存索引匹配（调用方已持 self._lock）：返回新配对 [(openid, qq)]。"""
+        out = []
         rows = self._local_index.get((sid, text)) or []
         for ts, tr, prev_uid, _nm in rows:
             if tr == transport:
@@ -212,9 +238,8 @@ class Dispatcher:
             if pair in self._ident_seen:
                 continue
             self._ident_seen.add(pair)
-            self.on_identity(pair[0], pair[1], sid)
-            return True
-        return False
+            out.append(pair)
+        return out
 
     def _queue_identity_lookup(self, transport: str, sid: str, text: str,
                                now: float, uid: str) -> None:
@@ -262,10 +287,11 @@ class Dispatcher:
         if not (str(off).startswith("openid:") and str(nc).startswith("qq:")):
             return
         pair = (str(off), str(nc))
-        if pair in self._ident_seen:
-            return
-        self._ident_seen.add(pair)
-        self.on_identity(pair[0], pair[1], sid)
+        with self._lock:
+            if pair in self._ident_seen:
+                return
+            self._ident_seen.add(pair)
+        self._notify_identity(pair, sid)
 
     def close(self) -> None:
         """停掉后台身份配对线程（组装器退出时调用；daemon 线程不调也会随进程结束）。"""
@@ -333,7 +359,8 @@ class Dispatcher:
 
     # ---- 状态 ----
     def stats(self) -> dict:
-        out = dict(self._stats)
+        with self._lock:
+            out = dict(self._stats)
         out.update(self.deduper.stats())
         out["order"] = list(self.lease.order)
         out["lease_ttl"] = self.lease.ttl

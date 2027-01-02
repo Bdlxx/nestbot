@@ -24,9 +24,21 @@ import urllib.request
 
 MAIN_REPO = "Bdlxx/nestbot"
 PLUGIN_REPO = "Bdlxx/nestbot-Plugins"
+# 运行/部署范围（与 updater.py 的 RUNTIME_DIRS/RUNTIME_FILES 保持一致）。
+# 2027-01-02 审查：清单原来只列 8 个主仓文件，core/transports/delivery/utils 等大部分运行代码
+# 没有 SHA 校验，与「逐文件 SHA256 锁定」的承诺不符。现在 build_manifest 会收集以下目录里的
+# **所有**文件 + 入口文件；MAIN_FILES/PLUGIN_FILES 仍保留作为「必须存在」的基线清单。
+RUNTIME_DIRS = ("app", "assets", "core", "db", "delivery", "ops",
+                "platforms", "searxng", "templates", "transports", "utils", "web", "脚本")
+RUNTIME_FILES = ("main.py", "main_multi.py", "qqbot_main.py", "main_legacy.py",
+                 "qqbot_main_legacy.py", "requirements.txt")
+_EXCL_DIRS = {".git", "__pycache__", "node_modules", ".pytest_cache", ".mypy_cache", "registry"}
+_EXCL_SUFFIX = (".pyc", ".pyo", ".tmp", ".log", ".swp")
+_PLUGIN_EXCL_DIRS = {".git", "__pycache__", "tests", ".github", "data"}
+
 MAIN_FILES = ("main.py", "main_multi.py", "web/api.py", "utils/api.py",
               "utils/img_host.py", "platforms/qq_official.py",
-              "脚本/updater.py", "requirements.txt")
+              "脚本/updater.py", "脚本/release_check.py", "requirements.txt")
 PLUGIN_FILES = ("pseudo_persona.py", "music_parser.py", "jm_downloader.py",
                 "marry.py", "wordlib.py", "haruka.py", "video_parser.py",
                 "pseudo_persona_core/__init__.py", "pseudo_persona_core/state.py",
@@ -65,12 +77,37 @@ def latest_commit_sha(repo, branch):
         return str(json.load(r)["sha"])
 
 
+def _safe_members(tf, dest):
+    """校验 tar 成员：拒绝绝对路径 / ``..`` 穿越 / 设备文件 / 指向包外的链接。
+
+    2027-01-02 审查：Python < 3.12 没有 ``filter="data"`` 时直接 extractall 可被
+    路径穿越写任意文件；这里自己校验一遍（两个版本都走）。
+    """
+    dest_abs = os.path.abspath(dest)
+    members = tf.getmembers()
+    for m in members:
+        name = str(m.name or "").replace("\\", "/")
+        target = os.path.abspath(os.path.join(dest_abs, name))
+        if not (target == dest_abs or target.startswith(dest_abs + os.sep)):
+            raise ValueError(f"tar 路径越界: {m.name!r}")
+        if m.ischr() or m.isblk() or m.isfifo() or m.isdev():
+            raise ValueError(f"tar 含特殊设备文件: {m.name!r}")
+        if m.issym() or m.islnk():
+            base = os.path.dirname(target) if m.issym() else dest_abs
+            link = os.path.abspath(os.path.join(base, str(m.linkname or "")))
+            if not (link == dest_abs or link.startswith(dest_abs + os.sep)):
+                raise ValueError(f"tar 链接越界: {m.name!r} -> {m.linkname!r}")
+    return members
+
+
 def extract_tarball(tar_path, dest):
+    os.makedirs(dest, exist_ok=True)
     with tarfile.open(tar_path, "r:gz") as tf:
+        members = _safe_members(tf, dest)
         try:
-            tf.extractall(dest, filter="data")
-        except TypeError:                      # Python < 3.12
-            tf.extractall(dest)
+            tf.extractall(dest, members=members, filter="data")
+        except TypeError:                      # Python < 3.12 无 filter 参数
+            tf.extractall(dest, members=members)
     dirs = [os.path.join(dest, x) for x in os.listdir(dest)
             if os.path.isdir(os.path.join(dest, x))]
     return dirs[0] if len(dirs) == 1 else dest
@@ -89,14 +126,51 @@ def file_hashes(root, rels):
     return out
 
 
+def runtime_files(main_src):
+    """主仓运行/部署范围内的全部文件（相对路径，posix）——清单逐文件覆盖用。"""
+    out = set()
+    for d in RUNTIME_DIRS:
+        base = os.path.join(main_src, d)
+        if not os.path.isdir(base):
+            continue
+        for cur, dirs, files in os.walk(base):
+            dirs[:] = sorted(x for x in dirs if x not in _EXCL_DIRS)
+            for fn in sorted(files):
+                if fn.endswith(_EXCL_SUFFIX):
+                    continue
+                p = os.path.join(cur, fn)
+                out.add(os.path.relpath(p, main_src).replace(os.sep, "/"))
+    for f in RUNTIME_FILES:
+        if os.path.isfile(os.path.join(main_src, f)):
+            out.add(f)
+    return sorted(out)
+
+
+def plugin_files_of(plugin_src):
+    """插件仓里会被部署的文件：*.py、README.md、docs/plugins/*.md（tests 不部署）。"""
+    out = set()
+    for cur, dirs, files in os.walk(plugin_src):
+        dirs[:] = sorted(x for x in dirs if x not in _PLUGIN_EXCL_DIRS)
+        for fn in sorted(files):
+            if fn.endswith((".pyc", ".pyo")) or fn == ".gitignore":
+                continue
+            p = os.path.join(cur, fn)
+            rel = os.path.relpath(p, plugin_src).replace(os.sep, "/")
+            if fn.endswith(".py") or rel == "README.md" or rel.startswith("docs/plugins/"):
+                out.add(rel)
+    return sorted(out)
+
+
 def build_manifest(main_src, plugin_src):
+    main_rels = sorted(set(runtime_files(main_src)) | set(MAIN_FILES))
+    plugin_rels = sorted(set(plugin_files_of(plugin_src)) | set(PLUGIN_FILES))
     m = {
         "version": 1,
         "created_at": int(time.time()),
         "main_sha": commit_sha_of_dir(main_src),
         "plugins_sha": commit_sha_of_dir(plugin_src),
-        "main_files": file_hashes(main_src, MAIN_FILES),
-        "plugin_files": file_hashes(plugin_src, PLUGIN_FILES),
+        "main_files": file_hashes(main_src, main_rels),
+        "plugin_files": file_hashes(plugin_src, plugin_rels),
     }
     missing = [k for k, v in list(m["main_files"].items()) + list(m["plugin_files"].items()) if v is None]
     if missing:

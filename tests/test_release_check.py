@@ -74,6 +74,63 @@ class ReleaseCheckTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(os.path.isfile(os.path.join(root, "main.py")))
 
+    def test_manifest_covers_all_runtime_files(self):
+        """2027-01-02 审查：清单必须覆盖 core/transports/delivery/utils 等全部运行文件，不只 8 个关键文件。"""
+        for rel, body in (("core/dispatch.py", "x = 1\n"),
+                          ("transports/dual.py", "y = 2\n"),
+                          ("delivery/router.py", "z = 3\n"),
+                          ("utils/group_state.py", "w = 4\n")):
+            p = os.path.join(self.main, rel.replace("/", os.sep))
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(body)
+        p = os.path.join(self.plugin, "pseudo_persona_core", "extra_mod.py")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("q = 5\n")
+        m = release_check.build_manifest(self.main, self.plugin)
+        for rel in ("core/dispatch.py", "transports/dual.py", "delivery/router.py",
+                    "utils/group_state.py"):
+            self.assertIn(rel, m["main_files"])
+        self.assertIn("pseudo_persona_core/extra_mod.py", m["plugin_files"])
+        self.assertEqual(release_check.verify_manifest(m, self.main, self.plugin), [])
+        with open(os.path.join(self.main, "core", "dispatch.py"), "w", encoding="utf-8") as f:
+            f.write("tampered")
+        problems = release_check.verify_manifest(m, self.main, self.plugin)
+        self.assertTrue(any("core/dispatch.py" in p for p in problems), problems)
+
+    def _make_tar(self, members):
+        import io
+        import tarfile
+        path = os.path.join(self.tmp.name, "evil.tar.gz")
+        with tarfile.open(path, "w:gz") as tf:
+            for name, data in members:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        return path
+
+    def test_extract_tarball_rejects_traversal(self):
+        evil = self._make_tar([("../evil.txt", b"x")])
+        dest = os.path.join(self.tmp.name, "out1")
+        with self.assertRaises(ValueError):
+            release_check.extract_tarball(evil, dest)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "evil.txt")))
+        with self.assertRaises(ValueError):
+            updater._extract(evil, os.path.join(self.tmp.name, "out2"))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "evil.txt")))
+
+    def test_extract_tarball_rejects_absolute(self):
+        evil = self._make_tar([("/tmp/nestbot-abs-evil.txt", b"x")])
+        with self.assertRaises(ValueError):
+            release_check.extract_tarball(evil, os.path.join(self.tmp.name, "out3"))
+
+    def test_extract_tarball_accepts_normal(self):
+        good = self._make_tar([("nestbot-abc/README.md", b"hi")])
+        dest = os.path.join(self.tmp.name, "out4")
+        root = release_check.extract_tarball(good, dest)
+        self.assertTrue(os.path.isdir(root))
+        self.assertTrue(os.path.isfile(os.path.join(root, "README.md")))
+
 
 if __name__ == "__main__":
     unittest.main()

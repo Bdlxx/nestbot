@@ -46,6 +46,7 @@ def render_model_list(rows, subtitle="", footer=None, out_path=None):
     if out_path is None:
         out_dir = os.path.join(_sc._data_dir(), "status_img")
         os.makedirs(out_dir, exist_ok=True)
+        _sc._prune_old(out_dir)
         out_path = os.path.join(out_dir, f"models_{int(time.time() * 1000)}.png")
     parent = os.path.dirname(os.path.abspath(out_path))
     if parent:

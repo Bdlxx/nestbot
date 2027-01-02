@@ -79,12 +79,33 @@ def _download(url, dest):
         shutil.copyfileobj(r, f)
 
 
+def _safe_members(tf, dest):
+    """tar 成员路径校验（2027-01-02 审查：Python < 3.12 无 filter="data" 时的穿越防护）。"""
+    dest_abs = os.path.abspath(dest)
+    members = tf.getmembers()
+    for m in members:
+        name = str(m.name or "").replace("\\", "/")
+        target = os.path.abspath(os.path.join(dest_abs, name))
+        if not (target == dest_abs or target.startswith(dest_abs + os.sep)):
+            raise ValueError(f"tar 路径越界: {m.name!r}")
+        if m.ischr() or m.isblk() or m.isfifo() or m.isdev():
+            raise ValueError(f"tar 含特殊设备文件: {m.name!r}")
+        if m.issym() or m.islnk():
+            base = os.path.dirname(target) if m.issym() else dest_abs
+            link = os.path.abspath(os.path.join(base, str(m.linkname or "")))
+            if not (link == dest_abs or link.startswith(dest_abs + os.sep)):
+                raise ValueError(f"tar 链接越界: {m.name!r} -> {m.linkname!r}")
+    return members
+
+
 def _extract(tar_path, dest):
+    os.makedirs(dest, exist_ok=True)
     with tarfile.open(tar_path, "r:gz") as tf:
+        members = _safe_members(tf, dest)
         try:
-            tf.extractall(dest, filter="data")
-        except TypeError:                      # Python < 3.12
-            tf.extractall(dest)
+            tf.extractall(dest, members=members, filter="data")
+        except TypeError:                      # Python < 3.12 无 filter 参数
+            tf.extractall(dest, members=members)
     entries = [os.path.join(dest, x) for x in os.listdir(dest)]
     dirs = [e for e in entries if os.path.isdir(e)]
     return dirs[0] if len(dirs) == 1 else dest

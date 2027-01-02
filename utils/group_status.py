@@ -149,6 +149,12 @@ def _send_png(event, path):
     except Exception as e:
         print(f"[状态] 图片发送失败: {e}")
         return False
+    finally:
+        # 已读进内存并发出，临时 PNG 可以删了（审查 #5：避免 data/status_img 无限膨胀）
+        try:
+            _card.unlink_quiet(path)
+        except Exception:
+            pass
 
 
 def _command_text(event):

@@ -68,6 +68,17 @@ class DualFallbackTest(unittest.TestCase):
         caps = self.host._capabilities_for(ev)
         self.assertTrue(caps.markdown)
 
+    def test_prefer_is_empty_for_napcat_only_group(self):
+        """2027-01-02 审查：官方在线但不在这个群（NapCat-only 群）时不能优先官方发。"""
+        from unittest import mock
+        ev = {"message_type": "group", "group_id": 777777}
+        with mock.patch("utils.group_state.official_in_group", return_value=False):
+            self.assertEqual(self.host._prefer_transport(ev), "")
+            caps = self.host._capabilities_for(ev)
+            self.assertFalse(caps.markdown)
+        with mock.patch("utils.group_state.official_in_group", return_value=True):
+            self.assertEqual(self.host._prefer_transport(ev), "official")
+
 
 if __name__ == "__main__":
     unittest.main()

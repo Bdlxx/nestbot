@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 # ========== 插件元数据（SDK 规范）==========
 __plugin_name_cn__ = "词库插件"
 __plugin_name_en__ = "wordlib"
-__plugin_version__ = "1.0.1"
+__plugin_version__ = "1.0.2"
 __plugin_desc__ = "关键词匹配回复、签到好感度、自定义昵称、排行榜、赞我、转码"
 __plugin_author__ = "NestBot"
 __supported_modes__ = ["napcat", "dual"]               # 官方单通道缺 like / member_list，未做能力降级
@@ -570,11 +570,11 @@ DEFAULT_MESSAGES = {
     "praise_already": "今天已经给你点过赞了，明天再来吧~",
     "praise_fail": "点赞失败，请稍后再试。",
     "rank_empty": "暂无签到记录",
-    "rank_title": "签到排行榜（前[top]名）：n",
-    "rank_item": "[idx]. [name]([uid])：[total]次n",
+    "rank_title": "签到排行榜（前[top]名）：\n",
+    "rank_item": "[idx]. [name]([uid])：[total]次\n",
     "add_step1": "请输入词条（关键词）",
     "add_step2": "请输入回答（可使用变量，例如 [name]、[@qq] 等；支持直接发送图片）",
-    "add_step3": "请选择匹配模式：n1. 精准匹配n2. 模糊匹配n（回复数字1或2）",
+    "add_step3": "请选择匹配模式：\n1. 精准匹配\n2. 模糊匹配\n（回复数字1或2）",
     "add_success_exact": "已为关键词「[keyword]」添加一条精准匹配回复，这是该关键词的第 [count] 条回复。",
     "add_success_fuzzy": "已为关键词「[keyword]」添加一条模糊匹配回复，这是该关键词的第 [count] 条回复。",
     "add_format_error": "格式错误：[cmd] 关键词 答 回复内容",
@@ -591,10 +591,10 @@ DEFAULT_MESSAGES = {
     "delete_idx_positive": "序号必须为正整数。",
     "delete_format_error": "格式错误：[cmd] 关键词 或 [cmd] 关键词 序号 或 [cmd] 序号",
     "wordlib_empty": "词库为空。",
-    "query_list_title": "当前词库关键词列表：n",
-    "query_list_item": "[idx]. [keyword] ([count]条回复)n",
-    "query_detail_title": "关键词「[keyword]」共有 [count] 条回复：n",
-    "query_detail_item": "[idx]. [mode]: [content]n",
+    "query_list_title": "当前词库关键词列表：\n",
+    "query_list_item": "[idx]. [keyword] ([count]条回复)\n",
+    "query_detail_title": "关键词「[keyword]」共有 [count] 条回复：\n",
+    "query_detail_item": "[idx]. [mode]: [content]\n",
     "query_no_reply": "关键词「[keyword]」暂无回复。",
     "encode_start": "请发送需要转码的内容（图片、表情、语音等）",
     "encode_result": "转码结果：\n[code]\n\n已复制到剪贴板，可直接粘贴使用",
@@ -1065,6 +1065,7 @@ def _do_rank(event, data=None):
         return True
 
 def _do_add(event, data):
+    wordlib = data["wordlib"]          # 注入词库（模块级函数，不能依赖 handle_message 的局部变量）
     raw_msg = command_text(event)
     user_id = event.get("user_id")
 # 添加词条（一步式精准）
@@ -1092,6 +1093,7 @@ def _do_add(event, data):
             return True
 
 def _do_add_fuzzy(event, data):
+    wordlib = data["wordlib"]          # 同 _do_add：词库从 data 取
     raw_msg = command_text(event)
     user_id = event.get("user_id")
 # 添加模糊词条（一步式模糊）
@@ -1114,6 +1116,7 @@ def _do_add_fuzzy(event, data):
         return True
 
 def _do_delete(event, data):
+    wordlib = data["wordlib"]          # 同 _do_add：词库从 data 取
     raw_msg = command_text(event)
     user_id = event.get("user_id")
 # 删除词条
@@ -1175,6 +1178,7 @@ def _do_delete(event, data):
             return True
 
 def _do_query(event, data):
+    wordlib = data["wordlib"]          # 同 _do_add：词库从 data 取
     raw_msg = command_text(event)
     user_id = event.get("user_id")
 # 查询词条

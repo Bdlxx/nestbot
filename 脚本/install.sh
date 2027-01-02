@@ -157,7 +157,8 @@ scan_instances() {
 
 # 加载实例信息
 load_instance() {
-    local qq=$1 f="$INSTANCES_DIR/${qq}.sh"
+    local qq=$1
+    local f="$INSTANCES_DIR/${qq}.sh"       # 注意：不能写在同一行 local 里（${qq} 会先展开成空 → .sh）
     # 1.1.1 多账号标记：默认旧逐实例布局；注册文件里 INST_MULTI=1 的走多账号（accounts/<QQ>）
     INST_MULTI=0
     INST_MULTI_ROOT=""
@@ -179,21 +180,28 @@ load_instance() {
 }
 
 # 保存实例信息
+# 安全（2027-01-02 审查）：值全部用 printf '%q' 转义后再写进 registry/<QQ>.sh。
+# 这些值来自 TUI 输入（昵称 / 地址 / token），未转义时含 "、$(...)、反引号的输入会在
+# load_instance 的 `source` 时被 root 执行（命令注入）。`%q` 让读回的值与写入值等价。
 save_instance() {
-    local qq=$1 f="$INSTANCES_DIR/${qq}.sh"
-    cat > "$f" <<-EOF
-INST_QQ="$INST_QQ"
-INST_CONTAINER="$INST_CONTAINER"
-INST_PROJECT_DIR="$INST_PROJECT_DIR"
-INST_NAP_DIR="$INST_NAP_DIR"
-INST_SCREEN="$INST_SCREEN"
-INST_HTTP="$INST_HTTP"
-INST_WS="$INST_WS"
-INST_TOKEN="$INST_TOKEN"
-INST_BOT_NAME="$INST_BOT_NAME"
-INST_MULTI="${INST_MULTI:-0}"
-INST_MULTI_ROOT="${INST_MULTI_ROOT:-}"
-EOF
+    local qq=$1
+    local f="$INSTANCES_DIR/${qq}.sh"       # 同上：先单独赋 qq，再拼路径
+    [[ "$qq" =~ ^[0-9]+$ ]] || { err "实例标识必须是纯数字：$qq"; return 1; }
+    mkdir -p "$INSTANCES_DIR"
+    {
+        printf 'INST_QQ=%q\n' "$INST_QQ"
+        printf 'INST_CONTAINER=%q\n' "$INST_CONTAINER"
+        printf 'INST_PROJECT_DIR=%q\n' "$INST_PROJECT_DIR"
+        printf 'INST_NAP_DIR=%q\n' "$INST_NAP_DIR"
+        printf 'INST_SCREEN=%q\n' "$INST_SCREEN"
+        printf 'INST_HTTP=%q\n' "$INST_HTTP"
+        printf 'INST_WS=%q\n' "$INST_WS"
+        printf 'INST_TOKEN=%q\n' "$INST_TOKEN"
+        printf 'INST_BOT_NAME=%q\n' "$INST_BOT_NAME"
+        printf 'INST_MULTI=%q\n' "${INST_MULTI:-0}"
+        printf 'INST_MULTI_ROOT=%q\n' "${INST_MULTI_ROOT:-}"
+    } > "$f"
+    chmod 600 "$f" 2>/dev/null || true
 }
 
 # ───────────────────────── 1. 部署新实例 ─────────────────────────

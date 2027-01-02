@@ -14,6 +14,7 @@ import os
 import pkgutil
 import signal as _signal
 import sys
+import threading
 import time
 
 if sys.version_info < (3, 12):
@@ -208,15 +209,9 @@ def handle_event(event):
     if isinstance(event, dict) and not (event.get("_canonical") or {}).get("transport"):
         try:
             from core.canonical import ensure_canonical
-            _trs = _get_cfg("TRANSPORTS", ["napcat"])
-            if isinstance(_trs, str):
-                _trs = [_trs]
-            _trs = [str(x) for x in (_trs or [])]
-            _mode = ("dual" if ("official" in _trs and "napcat" in _trs)
-                     else ("official" if (str(_get_cfg("PLATFORM", "") or "") == "qq_official"
-                                          or ("official" in _trs and "napcat" not in _trs))
-                           else "napcat"))
-            _tr = "official" if event.get("_qq_official") else "napcat"
+            from utils.transport_mode import detect_mode, record_transport
+            _mode = detect_mode(_get_cfg)
+            _tr = record_transport(event, _mode)
             event = ensure_canonical(event, _tr, mode=_mode)
         except Exception:
             pass
@@ -228,43 +223,15 @@ def handle_event(event):
             log_msg_event(event, "接收")
 
         # ===== 面板登录（私聊指令）：主人/管理员 → 一次性免密链接（默认 45 秒、仅私聊发放） =====
+        # 实现与 app/event_pipeline.py 共用 app/panel_login.py（2027-01-02 审查：去重）
         if event.get("post_type") == "message":
-            _pl_cmd = str(_get_cfg("PANEL_LOGIN_COMMAND", "面板登录") or "面板登录").strip()
-            _pl_raw = (event.get("raw_message") or "").strip().lstrip("/／")
-            if _pl_raw == _pl_cmd:
-                _pl_sender = event.get("user_id")
-                _pl_priv = event.get("message_type") == "private"
-                _pl_master = _is_master(_pl_sender)
-                _pl_admin = (not _pl_master) and _is_admin(_pl_sender)
-                if not _pl_priv:
-                    if _pl_master or _pl_admin:
-                        send_message(event, f"「{_pl_cmd}」只在私聊里发：加我好友后私聊发送即可。")
-                    return
-                if not (_pl_master or _pl_admin):
-                    send_message(event, f"「{_pl_cmd}」仅主人/管理员可用。")
-                    return
-                try:
-                    import utils.panel_token as _pt
-                    _pl_qq = str(_get_cfg("BOT_QQ", "") or "")
-                    _ttl = int(_get_cfg("PANEL_TOKEN_TTL", 45) or 45)
-                    _role = "master" if _pl_master else "admin"
-                    _allowed = _panel_allowed_bots(_pl_sender)
-                    if not _allowed:
-                        send_message(event, "你还没有任何实例的管理权限（MASTER_QQ / ADMIN_QQ 都没有你）。")
-                        return
-                    _base = _pt.panel_public_url(lambda k, d=None: _get_cfg(k, d))
-                    if not _base:
-                        send_message(event, "面板登录还没配置站点地址：请在实例 config.json 里设置 "
-                                            "PANEL_PUBLIC_URL（例如 https://面板域名）后重启。")
-                        return
-                    _tok, _exp = _pt.issue(_pl_qq, _role, _allowed, _ttl)
-                    _link = f"{_base}/panel/#t={_tok}"
-                    send_message(event, f"🔗 面板登录（{_ttl} 秒内有效，仅一次）：\n{_link}\n"
-                                        f"打开即登录；过期就重新发「{_pl_cmd}」。")
-                    print(f"[面板登录] 已为 {_pl_sender}（{'主人' if _pl_master else '管理员'}）签发令牌，{_ttl}s 有效")
-                except Exception as e:
-                    send_message(event, f"面板登录链接生成失败：{type(e).__name__}")
-                    print(f"[面板登录] 签发失败: {type(e).__name__} {e}")
+            try:
+                from app.panel_login import handle_panel_login
+            except Exception as _e:      # 旧单实例部署没同步 app/ 时别让所有消息都挂
+                handle_panel_login = None
+                print(f"[面板登录] app.panel_login 不可用（app/ 未同步？）: {type(_e).__name__}: {_e}")
+            if handle_panel_login is not None and handle_panel_login(
+                    event, _get_cfg, _is_master, _is_admin, _panel_allowed_bots, send_message):
                 return
 
         # 主人私聊「命令表」命令
@@ -339,6 +306,21 @@ def handle_event(event):
 
 
 def main():
+    # 2027-01-02 审查：systemd stop 发 SIGTERM，之前只有 KeyboardInterrupt 分支 →
+    # host.stop()/store.close() 不执行，最后写入可能丢。统一用 stop_evt + finally 收尾。
+    stop_evt = threading.Event()
+
+    def _on_stop(signum, frame):
+        stop_evt.set()
+
+    for _sig_name in ("SIGTERM", "SIGINT"):
+        _sig = getattr(_signal, _sig_name, None)
+        if _sig is not None:
+            try:
+                _signal.signal(_sig, _on_stop)
+            except Exception:
+                pass
+
     # P1：本地消息库（只写不读；config.json 里 STORE.enabled=false 可整体旁路）
     store = None
     try:
@@ -363,14 +345,14 @@ def main():
                             store=store, get_config=_get_cfg)
             if host.start():
                 try:
-                    while True:
-                        time.sleep(1)
-                except KeyboardInterrupt:
-                    pass
+                    while not stop_evt.is_set():
+                        stop_evt.wait(1)
                 finally:
-                    host.stop()
-                if store is not None:
-                    store.close()
+                    try:
+                        host.stop()
+                    finally:
+                        if store is not None:
+                            store.close()
                 return
             print("[双接入] 启动失败，回落 NapCat-only")
         except (Exception, SystemExit) as e:
@@ -383,12 +365,14 @@ def main():
     transport.start()
 
     try:
-        while True:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        transport.stop()
-        if store is not None:
-            store.close()
+        while not stop_evt.is_set():
+            stop_evt.wait(1)
+    finally:
+        try:
+            transport.stop()
+        finally:
+            if store is not None:
+                store.close()
 
 
 if __name__ == "__main__":

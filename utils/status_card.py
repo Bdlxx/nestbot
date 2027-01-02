@@ -21,10 +21,40 @@ def _data_dir():
     return data_dir()
 
 
+_KEEP_SEC = 600          # 自动生成的卡片图保留 10 分钟（发送方读完后也会主动删）
+
+
+def _prune_old(out_dir, keep_sec=_KEEP_SEC, now=None):
+    """清理 out_dir 下过期的自动生成 PNG（只清该目录直接子文件，不动 avatars/ 等子目录）。"""
+    now = time.time() if now is None else now
+    try:
+        for fn in os.listdir(out_dir):
+            if not fn.endswith(".png"):
+                continue
+            p = os.path.join(out_dir, fn)
+            try:
+                if os.path.isfile(p) and now - os.path.getmtime(p) > keep_sec:
+                    os.remove(p)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def unlink_quiet(path):
+    """发送完成后删掉临时卡片图（2027-01-02 审查 #5：以前只写不删，data/status_img 无限膨胀）。"""
+    try:
+        if path and os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
 def _write(png: bytes, prefix: str, out_path=None) -> str:
     if out_path is None:
         out_dir = os.path.join(_data_dir(), "status_img")
         os.makedirs(out_dir, exist_ok=True)
+        _prune_old(out_dir)
         out_path = os.path.join(out_dir, f"{prefix}_{int(time.time() * 1000)}.png")
     parent = os.path.dirname(os.path.abspath(out_path))
     if parent:

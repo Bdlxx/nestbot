@@ -218,17 +218,13 @@ class AccountManager:
                 except Exception as e:
                     print(f"[账号 {qq}] 消息库初始化失败，已旁路：{type(e).__name__}: {e}")
 
-                # 选择 transport
-                transports_cfg = get_config("TRANSPORTS", ["napcat"])
-                if isinstance(transports_cfg, str):
-                    transports_cfg = [transports_cfg]
-                _trs = [str(t) for t in (transports_cfg or [])]
-                dual = ("official" in _trs and "napcat" in _trs
+                # 选择 transport（2027-01-02：模式判定统一走 utils.transport_mode.detect_mode）
+                from utils.transport_mode import detect_mode
+                _kind = detect_mode(get_config)
+                dual = (_kind == "dual"
                         and bool(get_config("QQ_APP_ID")) and bool(get_config("QQ_APP_SECRET")))
                 # 纯官方版（2026-12-25）：PLATFORM=qq_official 或 TRANSPORTS 只有 official
-                _official_only = (not dual) and (
-                    str(get_config("PLATFORM", "") or "").strip() == "qq_official"
-                    or ("official" in _trs and "napcat" not in _trs))
+                _official_only = (not dual) and _kind == "official"
                 rt.transport_kind = "dual" if dual else ("official" if _official_only else "napcat")
                 if dual:
                     try:

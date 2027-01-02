@@ -987,12 +987,9 @@ def _is_new_bot(num):
 
 
 def _acct_mode_of(cfg):
-    tr = [str(x) for x in (cfg.get('TRANSPORTS') or [])]
-    if str(cfg.get('PLATFORM') or '') == 'qq_official' or ('official' in tr and 'napcat' not in tr):
-        return 'official'
-    if 'official' in tr:
-        return 'dual'
-    return 'napcat'
+    """登录模式（与运行期 app/account_manager.py 同一套判定：utils.transport_mode.detect_mode）。"""
+    from utils.transport_mode import detect_mode
+    return detect_mode(lambda k, d=None: (cfg or {}).get(k, d))
 
 
 def _acct_qq_list(v):
@@ -1071,6 +1068,11 @@ def _acct_cfg_from_form(data, qq, base=None):
     return None, cfg
 
 
+def _is_master_session():
+    """当前面板会话是不是主人（密码登录 / 本机免密 / 记住设备默认 master；QQ 令牌登录管理员是 admin）。"""
+    return (session.get('role') or 'master') == 'master'
+
+
 def _acct_locate(qq):
     """QQ 号 → BOTS 的 (编号, bot dict)。"""
     for n, b in BOTS.items():
@@ -1082,6 +1084,10 @@ def _acct_locate(qq):
 @app.route('/api/accounts', methods=['POST'])
 @login_required
 def accounts_create():
+    # 2027-01-02 审查 #2：账号的增/改/停/删/启属于主人级操作（能改主人列表、AppSecret）。
+    # QQ 令牌登录的管理员会话（role=admin）不能做，否则可自提为 master / 窃取凭据。
+    if not _is_master_session():
+        return jsonify({'ok': False, 'error': '只有主人（密码登录）可以添加账号'}), 403
     data = request.get_json(silent=True) or {}
     qq = str(data.get('qq') or '').strip()
     if not re.fullmatch(r'\d{5,12}', qq):
@@ -1110,15 +1116,21 @@ def accounts_detail(qq):
     if b is None:
         return jsonify({'ok': False, 'error': f'账号 {qq} 不存在'}), 404
     cfg = read_json(os.path.join(b['dir'], 'config.json')) or {}
+    token = str(cfg.get('ACCESS_TOKEN') or '')
+    app_secret = str(cfg.get('QQ_APP_SECRET') or '')
+    is_master = _is_master_session()
     return jsonify({'ok': True, 'qq': str(qq),
                     'name': str(cfg.get('BOT_NAME') or b.get('name') or qq),
                     'master': _acct_qq_list(cfg.get('MASTER_QQ')),
                     'mode': _acct_mode_of(cfg),
                     'ws': _strip_access_token(str(cfg.get('WS_URL') or '')),
                     'http': str(cfg.get('NAPCAT_HTTP') or ''),
-                    'token': str(cfg.get('ACCESS_TOKEN') or ''),
+                    # 管理员会话不回明文密钥（只回是否已配置）；改账号本来就只给主人
+                    'token': token if is_master else '',
                     'app_id': str(cfg.get('QQ_APP_ID') or ''),
-                    'app_secret': str(cfg.get('QQ_APP_SECRET') or ''),
+                    'app_secret': app_secret if is_master else '',
+                    'has_token': bool(token),
+                    'has_app_secret': bool(app_secret),
                     'primary_groups': _acct_qq_list(cfg.get('PRIMARY_GROUPS')),
                     'disabled': bool(cfg.get('DISABLED')),
                     'retired': bool(cfg.get('RETIRED'))})
@@ -1127,6 +1139,8 @@ def accounts_detail(qq):
 @app.route('/api/accounts/<qq>/edit', methods=['POST'])
 @login_required
 def accounts_edit(qq):
+    if not _is_master_session():
+        return jsonify({'ok': False, 'error': '只有主人（密码登录）可以编辑账号'}), 403
     if not _session_allows_bot(qq):
         return jsonify({'ok': False, 'error': '无权访问该实例'}), 403
     _n, b = _acct_locate(qq)
@@ -1150,6 +1164,8 @@ def accounts_edit(qq):
 @app.route('/api/accounts/<qq>/disable', methods=['POST'])
 @login_required
 def accounts_disable(qq):
+    if not _is_master_session():
+        return jsonify({'ok': False, 'error': '只有主人（密码登录）可以停用账号'}), 403
     if not _session_allows_bot(qq):
         return jsonify({'ok': False, 'error': '无权访问该实例'}), 403
     _n, b = _acct_locate(qq)
@@ -1168,6 +1184,8 @@ def accounts_disable(qq):
 @app.route('/api/accounts/<qq>/enable', methods=['POST'])
 @login_required
 def accounts_enable(qq):
+    if not _is_master_session():
+        return jsonify({'ok': False, 'error': '只有主人（密码登录）可以启用账号'}), 403
     if not _session_allows_bot(qq):
         return jsonify({'ok': False, 'error': '无权访问该实例'}), 403
     _n, b = _acct_locate(qq)
@@ -1185,6 +1203,8 @@ def accounts_enable(qq):
 @app.route('/api/accounts/<qq>/delete', methods=['POST'])
 @login_required
 def accounts_delete(qq):
+    if not _is_master_session():
+        return jsonify({'ok': False, 'error': '只有主人（密码登录）可以删除账号'}), 403
     if not _session_allows_bot(qq):
         return jsonify({'ok': False, 'error': '无权访问该实例'}), 403
     _n, b = _acct_locate(qq)
@@ -1571,6 +1591,9 @@ def _upgrade_password(pwd: str, matched_key: str) -> None:
         print(f"[面板] 口令升级失败（下次登录会再试）：{type(e).__name__}: {e}")
 
 
+_PW_DUMMY_HASH = None      # 哑哈希（首次校验时生成；用于把校验次数补成常数）
+
+
 def _verify_password(pwd):
     """验证密码；命中旧格式（明文 / MD5）时当场升级为 PBKDF2。
 
@@ -1582,14 +1605,27 @@ def _verify_password(pwd):
     pwd = str(pwd or "")
     if not pwd:
         return False, None
-    for key, name in list(PASSWORDS.items()):
+    global _PW_DUMMY_HASH
+    if _PW_DUMMY_HASH is None:
+        _PW_DUMMY_HASH = _pw.hash_password("nestbot-panel-dummy-password")
+    items = list(PASSWORDS.items())
+    matched = None
+    legacy_hit = None
+    # 不提前 return：所有条目都校验完（含哑哈希补足到固定次数），响应耗时与
+    # "命中的是第几条 / 一共配了几条口令"无关（审查：口令校验时序侧信道）。
+    for key, name in items:
         if _pw.is_current(key):
-            if _pw.verify_password(pwd, key):
-                return True, name
-            continue
-        if _pw.legacy_match(pwd, key):
-            _upgrade_password(pwd, key)
-            return True, name
+            if _pw.verify_password(pwd, key) and matched is None:
+                matched = name
+        elif _pw.legacy_match(pwd, key) and legacy_hit is None:
+            legacy_hit = (key, name)
+    for _ in range(max(0, 3 - len(items))):
+        _pw.verify_password(pwd, _PW_DUMMY_HASH)
+    if matched is not None:
+        return True, matched
+    if legacy_hit is not None:
+        _upgrade_password(pwd, legacy_hit[0])
+        return True, legacy_hit[1]
     return False, None
 
 # ====== 面板安全（2026-12-25）：本地免密 / 记住设备 / 登录日志 / 访问日志 ======
@@ -1609,12 +1645,20 @@ def _panel_log_add(name, rec, cap=2000):
         with open(p, 'a', encoding='utf-8') as f:
             f.write(json.dumps(rec, ensure_ascii=False) + '\n')
         try:
+            os.chmod(p, 0o600)          # 登录 IP / UA / 指纹属敏感日志：同机其他用户不可读
+        except Exception:
+            pass
+        try:
             if os.path.getsize(p) > 768 * 1024:
                 with open(p, encoding='utf-8') as f:
                     lines = f.readlines()[-cap:]
                 tmp = p + '.tmp'
                 with open(tmp, 'w', encoding='utf-8') as f:
                     f.writelines(lines)
+                try:
+                    os.chmod(tmp, 0o600)
+                except Exception:
+                    pass
                 os.replace(tmp, p)
         except Exception:
             pass
@@ -2142,6 +2186,16 @@ def panel_password_change():
     if len(newpwd) < 8:
         return jsonify({'ok': False, 'error': '新密码至少 8 位'}), 400
     cfg = load_auth_config()
+    # 2027-01-02 审查：改密必须验旧密码（30 天「记住设备」cookie / 本机免密被拿到即可锁死主人）。
+    # 例外：仍是首次启动默认密码时（首次登录弹窗没有旧密码可输，且默认密码本来就公开在启动日志）。
+    if not cfg.get('password_is_default'):
+        oldpwd = str(data.get('old_password') or '')
+        if not oldpwd:
+            return jsonify({'ok': False, 'error': '请输入当前面板密码'}), 400
+        ok_old, _old_name = _verify_password(oldpwd)
+        if not ok_old:
+            return jsonify({'ok': False, 'error': '当前面板密码不正确'}), 403
+        cfg = load_auth_config()
     pw = dict(cfg.get('passwords') or {})
     name = session.get('bot_name')
     hit = [k for k, v in pw.items() if v == name]
@@ -3142,7 +3196,8 @@ def _page_ctx(b, num, page):
     _m = _mode(b)
     ctx = {'bot_num': num, 'bot': {k: v for k, v in b.items() if k != 'dir'},
            'official': _is_official(b), 'retired': _is_retired(b),
-           'mode': _m, 'mode_label': MODE_LABELS.get(_m, _m)}
+           'mode': _m, 'mode_label': MODE_LABELS.get(_m, _m),
+           'panel_is_master': _is_master_session()}
     if page in ('dashboard', 'manage'):
         ctx['info'] = _bot_info(b)
         ctx['napcat'] = _napcat_online(b)

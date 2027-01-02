@@ -478,19 +478,30 @@ def _unused_removed():
 
 
 def _account_manage(ctx):
-    """设置 → 账号：账号的添加 / 编辑 / 停用 / 启用 / 删除（账号总览只留状态 + 启停）。"""
+    """设置 → 账号：账号的添加 / 编辑 / 停用 / 启用 / 删除（账号总览只留状态 + 启停）。
+
+    2027-01-02 审查：账号管理是主人级操作（能改主人列表/AppSecret），管理员会话只读；
+    后端接口已 master-only，这里同步隐藏操作按钮。
+    """
+    is_master = bool(ctx.get('panel_is_master', True))
     accts_all = ctx.get('portal_accounts') or []
     accts = [a for a in accts_all if not a.get('disabled')]
     dis = [a for a in accts_all if a.get('disabled')]
+    add_btn = ('<button class="btn btn-primary" type="button" data-acct-new>＋ 添加账号</button>'
+               if is_master else '')
     out = ['<div id="acctFormSlot"></div>',
            '<div class="card"><div class="card-header"><h3>' + icon_svg('bot', 16) + ' 账号管理</h3>'
-           '<button class="btn btn-primary" type="button" data-acct-new>＋ 添加账号</button></div>'
+           + add_btn + '</div>'
            '<div class="card-body">',
            '<div class="cf-help" style="margin-bottom:6px">'
            '登录模式可选 普通版 / 双端 / 纯官方版；新账号默认不加载插件。'
            '停用 = 不再使用（隐藏）；删除可移回收站或彻底删除。</div>']
+    if not is_master:
+        out.append('<div class="cf-help" style="padding:8px 0">当前是管理员会话：账号管理只读'
+                   '（只有主人 / 密码登录可以添加、编辑、停用或删除账号）。</div>')
     if not accts_all:
-        out.append('<div class="cf-help" style="padding:8px 0">还没有账号 —— 点右上角「＋ 添加账号」。</div>')
+        msg = '还没有账号 —— 点右上角「＋ 添加账号」。' if is_master else '还没有账号。'
+        out.append('<div class="cf-help" style="padding:8px 0">' + msg + '</div>')
     for a in accts:
         qq = str(a.get('qq') or a.get('num') or '')
         name = esc(a.get('name') or qq)
@@ -498,16 +509,18 @@ def _account_manage(ctx):
         run = bool(a.get('running'))
         tag = 'success' if run else ('danger' if st == 'error' else 'muted')
         state_txt = _PORTAL_STATE_TXT.get(st, st or '未知')
+        ops = (f'''
+            <button class="btn btn-default mini" type="button" data-acct-edit="{esc(qq)}">✏️ 编辑</button>
+            <button class="btn btn-default mini" type="button" data-acct-disable="{esc(qq)}" data-acct-name="{name}">⛔ 停用</button>
+            <button class="btn btn-default mini" type="button" data-acct-del="{esc(qq)}" data-acct-name="{name}">🗑 删除</button>'''
+               if is_master else '')
         out.append(f'''
         <div class="acct-mrow" data-acct-row="{esc(qq)}">
           <div class="acct-mmain">
             <div class="acct-mname">{name} <span class="el-tag {tag}">{state_txt}</span></div>
             <div class="acct-meta">QQ {esc(qq)} · {esc(a.get('mode_label') or a.get('mode') or '')} · 已配置插件 {len(a.get('plugins') or [])} 个</div>
           </div>
-          <div class="acct-mops">
-            <button class="btn btn-default mini" type="button" data-acct-edit="{esc(qq)}">✏️ 编辑</button>
-            <button class="btn btn-default mini" type="button" data-acct-disable="{esc(qq)}" data-acct-name="{name}">⛔ 停用</button>
-            <button class="btn btn-default mini" type="button" data-acct-del="{esc(qq)}" data-acct-name="{name}">🗑 删除</button>
+          <div class="acct-mops">{ops}
           </div>
         </div>''')
     if dis:
@@ -516,15 +529,17 @@ def _account_manage(ctx):
         for a in dis:
             qq = str(a.get('qq') or a.get('num') or '')
             name = esc(a.get('name') or qq)
+            ops = (f'''
+            <button class="btn btn-default mini" type="button" data-acct-enable="{esc(qq)}">▶ 启用</button>
+            <button class="btn btn-default mini" type="button" data-acct-del="{esc(qq)}" data-acct-name="{name}">🗑 删除</button>'''
+               if is_master else '')
             out.append(f'''
         <div class="acct-mrow" data-acct-disabled="1" data-acct-row="{esc(qq)}" style="display:none">
           <div class="acct-mmain">
             <div class="acct-mname">{name} <span class="el-tag muted">已停用</span></div>
             <div class="acct-meta">QQ {esc(qq)} · 不再使用（启用后回到账号列表）</div>
           </div>
-          <div class="acct-mops">
-            <button class="btn btn-default mini" type="button" data-acct-enable="{esc(qq)}">▶ 启用</button>
-            <button class="btn btn-default mini" type="button" data-acct-del="{esc(qq)}" data-acct-name="{name}">🗑 删除</button>
+          <div class="acct-mops">{ops}
           </div>
         </div>''')
     out.append('</div></div>')
@@ -806,6 +821,10 @@ def _settings(ctx):
         <div class="card-body">
           {_dft_warn}
           <div class="cf-field">
+            <label for="pwdOld">当前面板密码</label>
+            <input id="pwdOld" type="password" autocomplete="current-password" placeholder="改密码前先验证当前密码">
+          </div>
+          <div class="cf-field">
             <label for="pwdNew">新面板密码</label>
             <input id="pwdNew" type="password" autocomplete="new-password" placeholder="至少 8 位">
           </div>
@@ -815,7 +834,7 @@ def _settings(ctx):
           </div>
           <div class="k-foot"><button class="btn btn-primary" type="button" id="pwdSaveBtn">保存新密码</button>
             <span id="pwdMsg" class="cf-help"></span></div>
-          <div class="cf-help" style="margin-top:8px">改完立即生效；当前登录不会被踢，下次登录用新密码。</div>
+          <div class="cf-help" style="margin-top:8px">改完立即生效；当前登录不会被踢，下次登录用新密码。改密码需要先输入当前密码（仍是首次启动的默认密码时除外）。</div>
         </div>
       </div>
       <div class="card">

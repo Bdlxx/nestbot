@@ -10,13 +10,14 @@ from utils.config import get_napcat_http, get_access_token
 
 # ====== 每账号状态（单进程多账号；旧单实例模式走 "__default__"）======
 class _ApiState:
-    __slots__ = ("http_backend", "echo_callbacks", "echo_lock", "send_router",
+    __slots__ = ("http_backend", "echo_callbacks", "echo_ts", "echo_lock", "send_router",
                  "sent_routes", "delete_handler", "prefer_handler", "bound_handler",
                  "image_uploader", "interaction_handlers", "capability_provider")
 
     def __init__(self):
         self.http_backend = None
         self.echo_callbacks = {}
+        self.echo_ts = {}          # echo → 登记时间（断线/无回执时用于过期清理，防泄漏）
         self.echo_lock = threading.Lock()
         self.send_router = None
         self.sent_routes = {}
@@ -268,7 +269,33 @@ def register_echo(echo, cb):
     if not echo:
         return
     with _st().echo_lock:
+        _prune_echo_locked()
         _st().echo_callbacks[echo] = cb
+        _st().echo_ts[echo] = time.time()
+
+
+_ECHO_TTL = 600.0            # echo 回调最多保留 10 分钟（NapCat 正常毫秒级回执，没回执说明连接断了）
+_ECHO_MAX = 500
+
+
+def _prune_echo_locked(now=None):
+    """清掉过期 / 超量的 echo 回调（调用方已持 echo_lock）。
+
+    2027-01-02 审查：原来只靠收到回执时 pop；ws_send 在连接断开/对端不回 echo 时
+    回调会永久留在 dict 里（且闭包持有 on_ok 引用），长跑必泄漏。
+    """
+    st = _st()
+    now = time.time() if now is None else now
+    ts = st.echo_ts
+    for k in [k for k, t in ts.items() if now - float(t) > _ECHO_TTL]:
+        ts.pop(k, None)
+        st.echo_callbacks.pop(k, None)
+    if len(st.echo_callbacks) > _ECHO_MAX:
+        keep = {k for k, _ in sorted(ts.items(), key=lambda kv: kv[1])[-int(_ECHO_MAX * 0.8):]}
+        for k in list(st.echo_callbacks):
+            if k not in keep:
+                st.echo_callbacks.pop(k, None)
+                ts.pop(k, None)
 
 
 def ws_send(event, message, on_ok=None, echo=None):
@@ -301,7 +328,9 @@ def ws_send(event, message, on_ok=None, echo=None):
 
     if on_ok is not None:
         with _st().echo_lock:
+            _prune_echo_locked()
             _st().echo_callbacks[echo] = on_ok
+            _st().echo_ts[echo] = time.time()
     utils.ws.get_ws().send(request_str)
     # NapCat 风格发送日志（不打印完整 JSON）
     try:
@@ -320,6 +349,7 @@ def handle_ws_echo(event):
         return
     with _st().echo_lock:
         cb = _st().echo_callbacks.pop(echo, None)
+        _st().echo_ts.pop(echo, None)
     if cb:
         try:
             cb(event)

@@ -1055,20 +1055,22 @@ document.addEventListener('click', function (e) {
     var b = e.target && e.target.closest ? e.target.closest('#pwdSaveBtn') : null;
     if (!b) return;
     e.preventDefault();
+    var e0 = document.getElementById('pwdOld');
     var e1 = document.getElementById('pwdNew'), e2 = document.getElementById('pwdNew2');
     var p1 = e1 ? e1.value : '', p2 = e2 ? e2.value : '';
+    var p0 = e0 ? e0.value : '';
     var msg = document.getElementById('pwdMsg');
     function say(t, bad) { if (msg) { msg.textContent = t; msg.style.color = bad ? 'var(--color-danger)' : 'var(--text-secondary)'; } }
     if (p1.length < 8) { say('新密码至少 8 位', true); return; }
     if (p1 !== p2) { say('两次输入的密码不一致', true); return; }
     if (b.disabled) return;
     b.disabled = true; say('保存中…');
-    post('/api/panel-password', { password: p1 }).then(function (d) {
+    post('/api/panel-password', { password: p1, old_password: p0 }).then(function (d) {
       b.disabled = false;
       if (!d || !d.ok) { say((d && (d.error || d.message)) || '保存失败', true); return; }
       say('已保存，下次登录用新密码', false);
       PANEL.toast('面板密码已修改', 'success');
-      if (e1) e1.value = ''; if (e2) e2.value = '';
+      if (e0) e0.value = ''; if (e1) e1.value = ''; if (e2) e2.value = '';
     }).catch(function () { b.disabled = false; say('请求失败', true); });
   });
 })();

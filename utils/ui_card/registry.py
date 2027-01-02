@@ -135,13 +135,24 @@ def _load_all():
                         continue
                     _DEFAULTS[tmpl.purpose] = tmpl.name
                 _TEMPLATES[key] = tmpl
-        # 有模板的 purpose 必须恰好有一个 default（没模板的不强制，等 classic 迁移）
-        for (purpose, _name) in list(_TEMPLATES):
-            names = [n for (p, n) in _TEMPLATES if p == purpose]
-            if names and purpose not in _DEFAULTS:
-                first = sorted(names)[0]
-                _DEFAULTS[purpose] = first
-                print(f"[ui_card] purpose {purpose} 没有 is_default 模板，暂用 {first}")
+        _finalize_defaults()
+
+
+def _finalize_defaults():
+    """有模板的 purpose 必须有且只有一个 is_default=True（spec §8）。
+
+    2027-01-02 审查：原来「有模板但没有默认」会静默取字典序第一个并 print「暂用」，
+    把硬约束降成了自动兜底；现在按 spec 视为非法：拒绝该 purpose 下的模板并记入 load_errors。
+    """
+    for purpose in sorted({p for (p, _n) in _TEMPLATES}):
+        if purpose in _DEFAULTS:
+            continue
+        for key in [k for k in _TEMPLATES if k[0] == purpose]:
+            _TEMPLATES.pop(key, None)
+        msg = (f"purpose {purpose} 缺少 is_default=True 的模板，"
+               f"已拒绝加载它的全部模板（见 UI_CARD_TEMPLATE_SPEC §8）")
+        _LOAD_ERRORS.append(msg)
+        print(f"[ui_card] {msg}")
 
 
 def all_templates(purpose=None):

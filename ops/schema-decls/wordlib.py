@@ -96,6 +96,30 @@ __config_schema__ = {
         "path": "settings.encode_timeout", "min": 10, "max": 3600, "step": 10, "unit": "秒",
         "help": "发出「转码」后等待用户发内容的最长时间",
     },
+    "setting_add_state_timeout": {
+        "type": "number", "label": "添加词条等待超时", "group": "参数", "advanced": True,
+        "path": "settings.add_state_timeout", "min": 0, "max": 3600, "step": 30, "unit": "秒",
+        "help": "两步式添加词条等待用户输入的最长时间；超时自动丢弃状态（0=不超时）",
+        "default": 300,
+    },
+    "setting_favor_chat_daily": {
+        "type": "number", "label": "聊天每天最多加多少分", "group": "好感度",
+        "path": "settings.favor_chat_daily", "min": 0, "max": 50, "step": 1, "unit": "分",
+        "help": "AI 聊天时自己判断要不要给好感度；这是每人每天的上限（0=关闭聊天加分）。",
+        "default": 3,
+    },
+    "setting_favor_chat_times": {
+        "type": "number", "label": "聊天每天最多加成几次", "group": "好感度",
+        "path": "settings.favor_chat_times", "min": 0, "max": 50, "step": 1, "unit": "次",
+        "help": "每人每天最多被加几次（每次可 1~单次上限分），到达后 AI 会被告知今天不能再加。",
+        "default": 3,
+    },
+    "setting_favor_chat_per_max": {
+        "type": "number", "label": "单次最多加几分", "group": "好感度",
+        "path": "settings.favor_chat_per_max", "min": 1, "max": 20, "step": 1, "unit": "分",
+        "help": "AI 一次回复里最多能加的分（它申请更多也会被削到这个值）。",
+        "default": 2,
+    },
     "setting_favor_add_min": {
         "type": "number", "label": "签到好感度下限（未生效）", "group": "参数", "advanced": True,
         "path": "settings.favor_add_min", "min": 0, "max": 100, "step": 1,
@@ -285,6 +309,23 @@ __config_schema__ = {
     "msg_encode_timeout": {
         "type": "text", "label": "转码超时", "group": "回复模板",
         "path": "messages.encode_timeout", "help": "无占位符",
+    },
+
+    "msg_enable_group": {
+        "type": "text", "label": "本群开启回执", "group": "回复模板",
+        "path": "messages.enable_group", "help": "无占位符", "default": "词库已在本群开启",
+    },
+    "msg_enable_global": {
+        "type": "text", "label": "全局开启回执", "group": "回复模板",
+        "path": "messages.enable_global", "help": "无占位符", "default": "词库已开启",
+    },
+    "msg_disable_group": {
+        "type": "text", "label": "本群关闭回执", "group": "回复模板",
+        "path": "messages.disable_group", "help": "无占位符", "default": "词库已在本群关闭",
+    },
+    "msg_disable_global": {
+        "type": "text", "label": "全局关闭回执", "group": "回复模板",
+        "path": "messages.disable_global", "help": "无占位符", "default": "词库已关闭",
     },
 
     # ---------------- 元数据（自动生成/只读）----------------

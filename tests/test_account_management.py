@@ -283,6 +283,22 @@ class SettingsTabsTest(unittest.TestCase):
         self.assertIn("data-acct-show-disabled", html)
         self.assertIn("账号管理", html)
 
+    def test_admin_session_accounts_readonly(self):
+        """2027-01-02 审查：管理员会话只读，账号管理不渲染任何操作按钮。"""
+        import ui_pages
+        ctx = {"master_qq": ["111"], "admins": [], "panel_is_master": False,
+               "settings_meta": {"mode": "napcat"}, "official": False, "bot_num": "111",
+               "portal_accounts": [
+                   {"num": "111", "qq": "111", "name": "测试号", "state": "running",
+                    "running": True, "mode": "napcat", "mode_label": "普通版", "plugins": []}]}
+        r = ui_pages.render_page("settings", ctx)
+        html = r["html"] if isinstance(r, dict) else r
+        self.assertNotIn("data-acct-new", html)
+        self.assertNotIn("data-acct-edit", html)
+        self.assertNotIn("data-acct-del", html)
+        self.assertNotIn("data-acct-disable", html)
+        self.assertIn("只读", html)
+
 
 class PanelPasswordTest(unittest.TestCase):
     """设置页「面板密码」：改 PASSWORDS 当前那条 + 写回 auth 配置。"""
@@ -309,7 +325,8 @@ class PanelPasswordTest(unittest.TestCase):
 
     def test_change_password_writes_hash_and_updates_memory(self):
         import passwords as _pw
-        r = self.client.post("/api/panel-password", json={"password": "newpassword123"},
+        r = self.client.post("/api/panel-password",
+                             json={"password": "newpassword123", "old_password": "oldhash"},
                              headers=self.h)
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         self.assertTrue(r.get_json()["ok"])
@@ -332,6 +349,16 @@ class PanelPasswordTest(unittest.TestCase):
         r = self.client.post("/api/panel-password", json={"password": "newpassword123"},
                              headers=self.h)
         self.assertEqual(r.status_code, 403)
+
+    def test_change_requires_current_password(self):
+        r = self.client.post("/api/panel-password", json={"password": "newpassword123"},
+                             headers=self.h)
+        self.assertEqual(r.status_code, 400)
+        r = self.client.post("/api/panel-password",
+                             json={"password": "newpassword123", "old_password": "wrong"},
+                             headers=self.h)
+        self.assertEqual(r.status_code, 403)
+        self.assertFalse(self.saved)
 
 
 class NoAccountStateTest(unittest.TestCase):

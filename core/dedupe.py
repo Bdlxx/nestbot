@@ -27,27 +27,29 @@ class PrimaryLease:
         self.now = now
         self._health: dict[str, dict] = {}
         self._lease: dict[Optional[str], tuple[str, float]] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     # ---- 健康 ----
     def set_health(self, transport: str, *, online: Optional[bool] = None,
                    authorized: Optional[bool] = None) -> None:
-        h = self._health.setdefault(str(transport), {"online": False, "authorized": True})
-        if online is not None:
-            h["online"] = bool(online)
-        if authorized is not None:
-            h["authorized"] = bool(authorized)
+        with self._lock:
+            h = self._health.setdefault(str(transport), {"online": False, "authorized": True})
+            if online is not None:
+                h["online"] = bool(online)
+            if authorized is not None:
+                h["authorized"] = bool(authorized)
 
     def healthy(self, transport: str) -> bool:
-        h = self._health.get(str(transport))
-        if h is None:
-            return True      # 还没有健康信息时按可用处理（默认 official 为主源）
-        if not h.get("online"):
-            return False
-        # 官方未授权（群主没开权限）时不能当主源
-        if transport == "official" and h.get("authorized") is False:
-            return False
-        return True
+        with self._lock:
+            h = self._health.get(str(transport))
+            if h is None:
+                return True      # 还没有健康信息时按可用处理（默认 official 为主源）
+            if not h.get("online"):
+                return False
+            # 官方未授权（群主没开权限）时不能当主源
+            if transport == "official" and h.get("authorized") is False:
+                return False
+            return True
 
     # ---- 租约 ----
     def primary_for(self, sid: Optional[str]) -> str:
@@ -84,7 +86,7 @@ class Deduper:
         self.ttl = float(ttl)
         self._cid: dict[str, tuple[str, float]] = {}
         self._dispatched: dict[str, float] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.merged = 0        # 命中已有 key（两端合并）
         self.duplicates = 0    # 主源重复分发被拦下
 

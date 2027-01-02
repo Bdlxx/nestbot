@@ -332,5 +332,24 @@ class DirectWorkerNoVideoTest(unittest.TestCase):
         self.assertEqual([], called)
 
 
+class NapcatInGroupCacheTest(unittest.TestCase):
+    """2027-01-02 审查：_napcat_in_group 里写了 time.time()（模块只导入 time as _time）→ NameError。"""
+
+    def test_cache_timestamp_updated_via__time(self):
+        from unittest import mock
+        orig = vp._napcat_group_cache
+        vp._napcat_group_cache = {"ts": 0.0, "ids": set()}
+        try:
+            with mock.patch("utils.group_state.napcat_in_group", return_value=None), \
+                 mock.patch("utils.api.capabilities", return_value={"forward": True}), \
+                 mock.patch("utils.api.http_get",
+                            return_value={"status": "ok", "data": [{"group_id": 555}]}):
+                self.assertTrue(vp._napcat_in_group(555))
+            self.assertGreater(vp._napcat_group_cache["ts"], 0)
+            self.assertIn("555", vp._napcat_group_cache["ids"])
+        finally:
+            vp._napcat_group_cache = orig
+
+
 if __name__ == "__main__":
     unittest.main()

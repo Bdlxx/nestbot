@@ -10,6 +10,7 @@ P3 核心。设计：
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Callable, Iterable, Optional
 
@@ -102,19 +103,44 @@ class DeliveryRouter:
                      napcat_in_group=napcat_in_group)
         if not parts:
             return False
+        # 2027-01-02 审查：跨 transport 的 gap 等待原来直接 time.sleep 在收线程里，
+        # 1 秒的间隔会卡住整条 WS 收循环。现在把「需要等待间隔」的那部分挪到后台线程：
+        # - 不需要间隔（gap_sec<=0，或所有段同一 transport）→ 保持原来的同步行为；
+        # - 第一个跨 transport 的边界起，剩余段按原顺序由后台线程逐段发（仍按 gap 等待）。
+        split = len(parts)
+        if self.gap_sec > 0:
+            for _i in range(1, len(parts)):
+                if parts[_i].transport != parts[_i - 1].transport:
+                    split = _i
+                    break
+        sync_parts, rest_parts = parts[:split], parts[split:]
         any_ok = False
         prev_transport = None
-        for part in parts:
+        for part in sync_parts:
             self._stats["parts"] += 1
             if part.degrade:
                 self._stats["degraded"] += 1
-            if prev_transport is not None and part.transport != prev_transport and self.gap_sec > 0:
-                time.sleep(self.gap_sec)
-            prev_transport = part.transport
             ok = self._send_part(event, part, on_ok if not any_ok else None,
                                   _order=order)
             if ok:
                 any_ok = True
+            prev_transport = part.transport
+        if rest_parts:
+            def _bg():
+                nonlocal any_ok
+                cur_prev = prev_transport
+                for part in rest_parts:
+                    if cur_prev is not None and part.transport != cur_prev and self.gap_sec > 0:
+                        time.sleep(self.gap_sec)
+                    cur_prev = part.transport
+                    self._stats["parts"] += 1
+                    if part.degrade:
+                        self._stats["degraded"] += 1
+                    ok = self._send_part(event, part, on_ok if not any_ok else None,
+                                          _order=order)
+                    if ok:
+                        any_ok = True
+            threading.Thread(target=_bg, daemon=True, name="delivery-gap").start()
         return any_ok
 
     def forward(self, event: dict, nodes: list, news=None) -> bool:

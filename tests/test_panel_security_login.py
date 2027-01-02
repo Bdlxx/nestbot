@@ -151,7 +151,8 @@ class PanelSecurityLoginTest(unittest.TestCase):
             s["allowed"] = "*"
             s["role"] = "master"
             s["bot_name"] = "本地"
-        r = self.client.post("/api/panel-password", json={"password": "newpassword1"}, headers=self.h)
+        r = self.client.post("/api/panel-password",
+                             json={"password": "newpassword1", "old_password": "h"}, headers=self.h)
         self.assertTrue(r.get_json()["ok"])
         self.assertEqual(list(self.cfg["passwords"].values()), ["依星"])
 

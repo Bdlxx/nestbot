@@ -87,8 +87,9 @@ def handle_event(runtime, event):
     if isinstance(event, dict) and not (event.get("_canonical") or {}).get("transport"):
         try:
             from core.canonical import ensure_canonical
-            _mode = str(getattr(runtime, "transport_kind", "") or "")
-            _tr = "official" if (event.get("_qq_official") or _mode == "official") else "napcat"
+            from utils.transport_mode import detect_mode, record_transport
+            _mode = str(getattr(runtime, "transport_kind", "") or "") or detect_mode(_get_cfg)
+            _tr = record_transport(event, _mode)
             event = ensure_canonical(event, _tr, mode=_mode)
         except Exception:
             pass
@@ -102,43 +103,11 @@ def handle_event(runtime, event):
             log_msg_event(event, "接收")
 
         # ===== 面板登录（私聊指令）：主人/管理员 → 一次性免密链接（默认 45 秒、仅私聊发放） =====
+        # 实现与 main.py 共用 app/panel_login.py（2027-01-02 审查：去重）
         if event.get("post_type") == "message":
-            _pl_cmd = str(_get_cfg("PANEL_LOGIN_COMMAND", "面板登录") or "面板登录").strip()
-            _pl_raw = (event.get("raw_message") or "").strip().lstrip("/／")
-            if _pl_raw == _pl_cmd:
-                _pl_sender = event.get("user_id")
-                _pl_priv = event.get("message_type") == "private"
-                _pl_master = _is_master(_pl_sender)
-                _pl_admin = (not _pl_master) and _is_admin(_pl_sender)
-                if not _pl_priv:
-                    if _pl_master or _pl_admin:
-                        send_message(event, f"「{_pl_cmd}」只在私聊里发：加我好友后私聊发送即可。")
-                    return
-                if not (_pl_master or _pl_admin):
-                    send_message(event, f"「{_pl_cmd}」仅主人/管理员可用。")
-                    return
-                try:
-                    import utils.panel_token as _pt
-                    _pl_qq = str(_get_cfg("BOT_QQ", "") or "")
-                    _ttl = int(_get_cfg("PANEL_TOKEN_TTL", 45) or 45)
-                    _role = "master" if _pl_master else "admin"
-                    _allowed = _panel_allowed_bots(_pl_sender)
-                    if not _allowed:
-                        send_message(event, "你还没有任何实例的管理权限（MASTER_QQ / ADMIN_QQ 都没有你）。")
-                        return
-                    _base = _pt.panel_public_url(lambda k, d=None: _get_cfg(k, d))
-                    if not _base:
-                        send_message(event, "面板登录还没配置站点地址：请在实例 config.json 里设置 "
-                                            "PANEL_PUBLIC_URL（例如 https://面板域名）后重启。")
-                        return
-                    _tok, _exp = _pt.issue(_pl_qq, _role, _allowed, _ttl)
-                    _link = f"{_base}/panel/#t={_tok}"
-                    send_message(event, f"🔗 面板登录（{_ttl} 秒内有效，仅一次）：\n{_link}\n"
-                                        f"打开即登录；过期就重新发「{_pl_cmd}」。")
-                    print(f"[面板登录] 已为 {_pl_sender}（{'主人' if _pl_master else '管理员'}）签发令牌，{_ttl}s 有效")
-                except Exception as e:
-                    send_message(event, f"面板登录链接生成失败：{type(e).__name__}")
-                    print(f"[面板登录] 签发失败: {type(e).__name__} {e}")
+            from app.panel_login import handle_panel_login
+            if handle_panel_login(event, _get_cfg, _is_master, _is_admin,
+                                  _panel_allowed_bots, send_message):
                 return
 
         # 主人私聊「命令表」命令

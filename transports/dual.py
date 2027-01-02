@@ -272,6 +272,22 @@ class DualHost:
             # 官方发来的事件：可用被动回复，不需要「主动发送内容」权限
             if str((event.get("_canonical") or {}).get("transport") or "") == "official":
                 return "official"
+            # 三态铁律（2027-01-02 审查）：NapCat 触发的事件只有在「官方机器人确实在这个群」
+            # 时才优先官方。NapCat-only 群（官方不在群）直接返回 ""，按事件来源通道走，
+            # 否则能力会被误报成 markdown、投递先走官方再失败回落，白白多一次失败与降级。
+            in_group = False
+            try:
+                from utils.group_state import official_in_group
+                in_group = bool(official_in_group(gid))
+            except Exception:
+                in_group = False
+            if not in_group:
+                try:
+                    in_group = bool(runtime.bindings.group_openid(gid))
+                except Exception:
+                    in_group = False
+            if not in_group:
+                return ""
             # 官方在群就优先官方：有被动上下文走被动，没有才由 shim 用主动权限；
             # 官方发送失败再由投递器回退 NapCat（用户要求：正常触发也用官方回复）。
             return "official"
